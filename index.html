@@ -2,12 +2,18 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#f5f0e7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="密匣">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'">
-  <title>密匣 · 本地私密备忘录</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob: https: http://127.0.0.1:* http://localhost:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'">
+  <title>密匣 · 跨端加密备忘录</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="build/icon.png">
+  <link rel="apple-touch-icon" href="build/icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -45,6 +51,9 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2z"/><path d="M12 9v5M12 17.5v.1"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 6.8 9.2 3.8 3.8 0 0 0 7.5 18Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.7M4 4v4.7h4.7"/></symbol>
   </svg>
 
   <div class="ambient ambient-one"></div>
@@ -56,29 +65,29 @@
         <span class="brand-mark"><svg><use href="#i-box"></use></svg></span>
         <span>密匣</span>
       </div>
-      <span class="local-only"><span class="status-dot"></span>仅在本机运行</span>
+      <span id="lockModePill" class="local-only"><span class="status-dot"></span>端到端加密 · 离线可用</span>
     </div>
 
     <div class="lock-layout">
       <div class="lock-intro">
-        <div class="eyebrow"><span></span>PRIVATE · LOCAL · ENCRYPTED</div>
+        <div class="eyebrow"><span></span>PRIVATE · E2EE · CROSS-DEVICE</div>
         <h1>把重要的东西，<br><em>安放</em>在自己手里。</h1>
-        <p>文字、照片、文档、安装包与其他文件，都锁在一个只属于你的本地空间。</p>
+        <p>文字、照片、文档与其他文件，都在本机加密后再跨端同步，云端只保存密文。</p>
         <div class="feature-strip">
           <div>
             <span class="feature-icon"><svg><use href="#i-lock"></use></svg></span>
             <b>AES-256-GCM</b>
-            <small>内容逐项加密</small>
+            <small>端到端逐项加密</small>
           </div>
           <div>
-            <span class="feature-icon"><svg><use href="#i-hard-drive"></use></svg></span>
-            <b>仅存于本机</b>
-            <small>不上传，不联网</small>
+            <span class="feature-icon"><svg><use href="#i-cloud"></use></svg></span>
+            <b>三端互通</b>
+            <small>离线可用，按需同步</small>
           </div>
           <div>
             <span class="feature-icon"><svg><use href="#i-key"></use></svg></span>
             <b>密码派生密钥</b>
-            <small>密码不落盘</small>
+            <small>密码永不离机</small>
           </div>
         </div>
       </div>
@@ -115,6 +124,10 @@
             <span>建立并进入密匣</span>
             <svg><use href="#i-chevron"></use></svg>
           </button>
+          <div class="lock-secondary-links">
+            <button id="connectCloudFromSetup" type="button" class="text-button center">从云端连接已有密匣</button>
+            <button id="restoreFromSetupButton" type="button" class="text-button center">从加密备份恢复</button>
+          </div>
           <div class="privacy-note"><svg><use href="#i-shield"></use></svg><span>加密过程完全在这台设备上完成</span></div>
         </form>
 
@@ -123,7 +136,7 @@
           <div class="card-heading">
             <span class="card-kicker">欢迎回来</span>
             <h2>解锁密匣</h2>
-            <p>输入主密码，打开你的本地私密空间。</p>
+            <p>输入主密码，打开你的私密空间。</p>
           </div>
           <label class="field-label" for="unlockPassword">主密码</label>
           <div class="password-field">
@@ -135,20 +148,23 @@
             <span>打开密匣</span>
             <svg><use href="#i-unlock"></use></svg>
           </button>
-          <button id="restoreFromLockButton" type="button" class="text-button center">从加密备份恢复</button>
+          <div class="lock-secondary-links">
+            <button id="connectCloudFromLock" type="button" class="text-button center">云同步连接</button>
+            <button id="restoreFromLockButton" type="button" class="text-button center">从加密备份恢复</button>
+          </div>
           <div class="privacy-note"><svg><use href="#i-shield"></use></svg><span>密码只用于本次解锁，不会被保存</span></div>
         </form>
 
         <div class="lock-card-foot">
-          <span><svg><use href="#i-database"></use></svg>本地加密存储</span>
-          <span>关闭页面即自动上锁</span>
+          <span><svg><use href="#i-database"></use></svg>本地加密缓存</span>
+          <span>支持 Windows · Android · iPad</span>
         </div>
       </div>
     </div>
 
     <footer class="lock-footer">
-      <span>密匣 1.1</span>
-      <span>你的内容，始终在你的设备上。</span>
+      <span>密匣 1.2</span>
+      <span>明文只留在你的设备上，云端仅存密文。</span>
     </footer>
   </section>
 
@@ -190,6 +206,18 @@
       </div>
 
       <div class="sidebar-spacer"></div>
+
+      <div id="syncCard" class="sync-card">
+        <div class="sync-heading">
+          <svg><use href="#i-cloud"></use></svg>
+          <span id="syncCardTitle">未开启云同步</span>
+          <button id="syncNowBtn" class="icon-button sync-refresh-btn" type="button" title="立即同步" aria-label="立即同步" hidden>
+            <svg><use href="#i-refresh"></use></svg>
+          </button>
+        </div>
+        <p id="syncCardMeta">点击下方“设置与备份”配置跨端同步</p>
+        <div id="syncProgressWrap" class="storage-track sync-progress-track" hidden><span id="syncProgressBar"></span></div>
+      </div>
 
       <div class="storage-card">
         <div class="storage-heading"><svg><use href="#i-database"></use></svg><span>本地存储</span><b id="storagePercent">0%</b></div>
@@ -236,6 +264,7 @@
             <button type="button" class="active" data-layout="grid" aria-label="网格视图"><svg><use href="#i-grid"></use></svg></button>
             <button type="button" data-layout="list" aria-label="列表视图"><svg><use href="#i-list"></use></svg></button>
           </div>
+          <button id="headerSyncBtn" class="icon-button header-sync-btn" type="button" title="立即云同步" aria-label="立即云同步" hidden><svg><use href="#i-refresh"></use></svg></button>
           <button id="newItemHeader" class="header-new" type="button"><svg><use href="#i-plus"></use></svg><span>新建</span></button>
         </div>
       </header>
@@ -266,7 +295,7 @@
       </section>
 
       <footer class="workspace-footer">
-        <span><span class="status-dot"></span>本地加密运行中</span>
+        <span id="footerModeStatus"><span class="status-dot"></span>本地加密运行中</span>
         <span id="lastSavedHint">所有更改自动保存在本机</span>
       </footer>
     </main>
@@ -300,7 +329,7 @@
         <div id="editorDropzone" class="dropzone">
           <input id="editorFileInput" type="file" multiple hidden>
           <span class="dropzone-icon"><svg><use href="#i-upload"></use></svg></span>
-          <div><b>添加图片、文档、安装包或其他文件</b><small>点击选择，或把文件拖到这里 · 单文件不超过 250 MB</small></div>
+          <div><b>添加图片、文档、安装包或其他文件</b><small>点击选择，或把文件拖到这里 · 单文件不超过 95 MB（支持云同步）</small></div>
           <button id="chooseFiles" type="button" class="small-button">选择文件</button>
         </div>
         <div id="editorFiles" class="attachment-list"></div>
@@ -334,7 +363,10 @@
       </div>
       <footer class="dialog-footer detail-footer">
         <span id="detailTime" class="detail-time"></span>
-        <button id="detailTrash" type="button" class="text-button danger"><svg><use href="#i-trash"></use></svg>移到回收站</button>
+        <div class="detail-footer-actions">
+          <button id="detailRestore" type="button" class="secondary-button compact" hidden><svg><use href="#i-restore"></use></svg>恢复</button>
+          <button id="detailTrash" type="button" class="text-button danger"><svg><use href="#i-trash"></use></svg>移到回收站</button>
+        </div>
       </footer>
     </div>
   </dialog>
@@ -345,6 +377,27 @@
       <button type="button" class="icon-button dialog-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
     </header>
     <div class="dialog-body settings-body">
+      <section class="settings-section sync-settings-section">
+        <div class="settings-icon"><svg><use href="#i-cloud"></use></svg></div>
+        <div class="settings-copy">
+          <h3>跨端云同步（端到端加密）</h3>
+          <p id="settingsSyncSummary">未配置。填写 Cloudflare Workers 同步地址与个人密钥后，可在 Windows、Android 与 iPad 间同步密文数据。</p>
+        </div>
+        <div class="settings-actions">
+          <button id="openSyncConfig" type="button" class="small-button">配置</button>
+          <button id="settingsSyncNow" type="button" class="small-button ghost" hidden><svg><use href="#i-refresh"></use></svg>同步</button>
+        </div>
+      </section>
+
+      <section id="cacheCleanupSection" class="settings-section" hidden>
+        <div class="settings-icon"><svg><use href="#i-database"></use></svg></div>
+        <div class="settings-copy">
+          <h3>本机附件缓存</h3>
+          <p id="cacheCleanupSummary">已同步到云端的附件可安全清除本机副本以释放设备空间，需要时再按需下载。</p>
+        </div>
+        <button id="clearSyncedCache" type="button" class="small-button ghost">清理缓存</button>
+      </section>
+
       <section class="settings-section">
         <div class="settings-icon"><svg><use href="#i-clock"></use></svg></div>
         <div class="settings-copy">
@@ -389,7 +442,7 @@
         <div class="security-mark"><svg><use href="#i-shield"></use></svg></div>
         <div>
           <h3>你的安全边界</h3>
-          <p>密匣使用 AES-256-GCM 加密，并以 PBKDF2-SHA-256（310,000 次）从密码派生密钥。它能防止他人直接翻看文件，但不能抵抗已控制这台电脑或能看到屏幕的恶意程序。</p>
+          <p>密匣使用 AES-256-GCM 双层密钥加密（PBKDF2-SHA-256 310,000 次迭代派生主密钥包裹数据密钥）。即使开启云同步，所有文字与附件均在本机加密后再上传，云端仅保存密文。</p>
         </div>
       </section>
 
@@ -403,9 +456,44 @@
       </section>
     </div>
     <footer class="dialog-footer">
-      <span class="save-note"><svg><use href="#i-lock"></use></svg>本地加密 · 无云端副本</span>
+      <span id="settingsFooterNote" class="save-note"><svg><use href="#i-lock"></use></svg>端到端加密 · 离线可用</span>
       <button type="button" class="text-button dialog-close">完成</button>
     </footer>
+  </dialog>
+
+  <dialog id="cloudDialog" class="mini-dialog cloud-dialog">
+    <form id="cloudConfigForm">
+      <header class="mini-dialog-heading">
+        <span class="card-symbol small"><svg><use href="#i-cloud"></use></svg></span>
+        <div><span id="cloudDialogKicker" class="dialog-kicker">跨端同步</span><h2 id="cloudDialogTitle">配置云同步</h2></div>
+        <button type="button" class="icon-button dialog-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
+      </header>
+      <div class="mini-dialog-body">
+        <p id="cloudDialogDesc" class="cloud-dialog-desc">输入你部署的 Cloudflare Workers 同步服务地址与个人 Sync Token。</p>
+        <label class="field-label" for="cloudUrlInput">同步服务地址</label>
+        <div class="password-field">
+          <input id="cloudUrlInput" type="url" placeholder="https://mixia-sync.你的子域.workers.dev" autocomplete="off" required>
+        </div>
+        <label class="field-label" for="cloudTokenInput">个人同步密钥（Sync Token）</label>
+        <div class="password-field">
+          <input id="cloudTokenInput" type="password" placeholder="粘贴你在 Cloudflare 设置的 SYNC_TOKEN" autocomplete="off" required>
+          <button type="button" class="icon-button reveal-password" data-target="cloudTokenInput" aria-label="显示密钥"><svg><use href="#i-eye"></use></svg></button>
+        </div>
+        <label id="cloudAutoSyncRow" class="check-row cloud-check-row">
+          <input id="cloudAutoSyncInput" type="checkbox" checked>
+          <span class="custom-check"><svg><use href="#i-check"></use></svg></span>
+          <span>解锁与保存后自动同步</span>
+        </label>
+        <p id="cloudConfigError" class="form-error" role="alert"></p>
+      </div>
+      <footer class="mini-dialog-footer cloud-dialog-footer">
+        <button id="disconnectCloudBtn" type="button" class="text-button danger" hidden>断开同步</button>
+        <div class="cloud-footer-right">
+          <button type="button" class="text-button dialog-close">取消</button>
+          <button id="cloudSubmitBtn" type="submit" class="primary-button compact"><span>测试并连接</span><svg><use href="#i-cloud"></use></svg></button>
+        </div>
+      </footer>
+    </form>
   </dialog>
 
   <dialog id="passwordDialog" class="mini-dialog">
@@ -448,6 +536,7 @@
     </div>
   </div>
 
+  <script src="sync-core.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

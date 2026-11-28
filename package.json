@@ -1,13 +1,14 @@
 {
   "name": "mixia-local-vault",
   "productName": "密匣",
-  "version": "1.1.0",
-  "description": "本地加密的私密备忘录与文件仓库",
+  "version": "1.2.0",
+  "description": "跨端端到端加密私密备忘录与文件仓库",
   "main": "main.js",
   "author": "Local",
   "license": "UNLICENSED",
   "scripts": {
     "start": "electron .",
+    "test": "node --test worker/test/worker.test.mjs tests/integration.test.mjs",
     "dist": "electron-builder --win portable",
     "dist:nsis": "electron-builder --win nsis"
   },
@@ -23,12 +24,16 @@
     "files": [
       "index.html",
       "styles.css",
+      "sync-core.js",
       "app.js",
+      "manifest.json",
+      "sw.js",
       "main.js",
       "preload.js",
       "package.json",
       "build/icon.png",
-      "build/icon.ico"
+      "build/icon.ico",
+      "build/icon.svg"
     ],
     "win": {
       "icon": "build/icon.ico",

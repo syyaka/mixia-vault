@@ -1,14 +1,18 @@
 "use strict";
 
+const SyncCore = window.MixiaSyncCore;
 const DB_NAME = "mixia-vault";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const META_ID = "vault";
-const VERIFIER_TEXT = "MIXIA_VERIFIER_V1";
-const PBKDF2_ITERATIONS = 310000;
-const MAX_FILE_BYTES = 250 * 1024 * 1024;
+const SYNC_CURSOR_ID = "cursor";
+const PBKDF2_ITERATIONS = SyncCore.PBKDF2_ITERATIONS;
+const MAX_FILE_BYTES = SyncCore.MAX_SYNC_ATTACHMENT_BYTES;
+const MEMORY_CACHE_MAX_ITEM_BYTES = 8 * 1024 * 1024;
+const MEMORY_CACHE_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+const AUTO_IMAGE_PULL_MAX_BYTES = 5 * 1024 * 1024;
+const CARD_IMAGE_PULL_MAX_BYTES = 1.5 * 1024 * 1024;
 const SETTINGS_KEY = "mixia.settings.v1";
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const SYNC_CONFIG_KEY = "mixia.sync.v1";
 
 const icons = {
   note: "i-note",
@@ -24,6 +28,9 @@ const icons = {
   download: "i-download",
   edit: "i-edit",
   star: "i-star",
+  cloud: "i-cloud",
+  refresh: "i-refresh",
+  restore: "i-restore",
   imageView: "i-image",
   fileView: "i-file"
 };
@@ -31,8 +38,10 @@ const icons = {
 const state = {
   db: null,
   key: null,
+  dekRaw: null,
   meta: null,
   items: [],
+  localAttachmentIds: new Set(),
   currentView: "all",
   currentTag: null,
   search: "",
@@ -48,7 +57,19 @@ const state = {
   editorDirty: false,
   objectUrls: new Set(),
   attachmentCache: new Map(),
-  busyDepth: 0
+  attachmentCacheBytes: 0,
+  busyDepth: 0,
+  syncConfig: {
+    url: "",
+    token: "",
+    autoSync: true
+  },
+  syncing: false,
+  syncError: "",
+  lastSyncAt: 0,
+  cloudStats: null,
+  cloudDialogMode: "settings",
+  autoSyncTimer: null
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -57,6 +78,7 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 const dom = {
   lockView: $("#lockView"),
   vaultView: $("#vaultView"),
+  lockModePill: $("#lockModePill"),
   setupPanel: $("#setupPanel"),
   unlockPanel: $("#unlockPanel"),
   setupPassword: $("#setupPassword"),
@@ -68,9 +90,20 @@ const dom = {
   unlockPassword: $("#unlockPassword"),
   unlockError: $("#unlockError"),
   unlockButton: $("#unlockButton"),
+  connectCloudFromSetup: $("#connectCloudFromSetup"),
+  restoreFromSetupButton: $("#restoreFromSetupButton"),
+  connectCloudFromLock: $("#connectCloudFromLock"),
   restoreFromLockButton: $("#restoreFromLockButton"),
   sidebar: $("#sidebar"),
   sidebarScrim: $("#sidebarScrim"),
+  syncCard: $("#syncCard"),
+  syncCardTitle: $("#syncCardTitle"),
+  syncCardMeta: $("#syncCardMeta"),
+  syncNowBtn: $("#syncNowBtn"),
+  syncProgressWrap: $("#syncProgressWrap"),
+  syncProgressBar: $("#syncProgressBar"),
+  headerSyncBtn: $("#headerSyncBtn"),
+  footerModeStatus: $("#footerModeStatus"),
   searchInput: $("#searchInput"),
   sortSelect: $("#sortSelect"),
   itemGrid: $("#itemGrid"),
@@ -102,10 +135,30 @@ const dom = {
   detailTime: $("#detailTime"),
   detailPin: $("#detailPin"),
   detailEdit: $("#detailEdit"),
+  detailRestore: $("#detailRestore"),
   detailTrash: $("#detailTrash"),
   settingsDialog: $("#settingsDialog"),
+  settingsSyncSummary: $("#settingsSyncSummary"),
+  openSyncConfig: $("#openSyncConfig"),
+  settingsSyncNow: $("#settingsSyncNow"),
+  cacheCleanupSection: $("#cacheCleanupSection"),
+  cacheCleanupSummary: $("#cacheCleanupSummary"),
+  clearSyncedCache: $("#clearSyncedCache"),
+  settingsFooterNote: $("#settingsFooterNote"),
   autoLockSelect: $("#autoLockSelect"),
   backupFileInput: $("#backupFileInput"),
+  cloudDialog: $("#cloudDialog"),
+  cloudConfigForm: $("#cloudConfigForm"),
+  cloudDialogKicker: $("#cloudDialogKicker"),
+  cloudDialogTitle: $("#cloudDialogTitle"),
+  cloudDialogDesc: $("#cloudDialogDesc"),
+  cloudUrlInput: $("#cloudUrlInput"),
+  cloudTokenInput: $("#cloudTokenInput"),
+  cloudAutoSyncRow: $("#cloudAutoSyncRow"),
+  cloudAutoSyncInput: $("#cloudAutoSyncInput"),
+  cloudConfigError: $("#cloudConfigError"),
+  disconnectCloudBtn: $("#disconnectCloudBtn"),
+  cloudSubmitBtn: $("#cloudSubmitBtn"),
   passwordDialog: $("#passwordDialog"),
   passwordChangeForm: $("#passwordChangeForm"),
   currentPassword: $("#currentPassword"),
@@ -125,7 +178,7 @@ const viewInfo = {
   all: {
     title: "全部内容",
     description: "所有文字、图片和文件都安全地待在这里。",
-    kicker: "你的本地空间"
+    kicker: "你的加密空间"
   },
   note: {
     title: "文字备忘",
@@ -134,12 +187,12 @@ const viewInfo = {
   },
   image: {
     title: "图片",
-    description: "照片与截图，以加密形式保存在本机。",
+    description: "照片与截图，以加密形式保存与同步。",
     kicker: "图像收藏"
   },
   file: {
     title: "文件与应用",
-    description: "文档、压缩包、安装程序和其他附件。",
+    description: "文档、压缩包、安装包和其他附件（支持按需云同步）。",
     kicker: "归档与携带"
   },
   pinned: {
@@ -178,34 +231,6 @@ function createElement(tag, className = "", text = "") {
   return element;
 }
 
-function bytesToBase64(bytes) {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < view.length; offset += chunkSize) {
-    binary += String.fromCharCode(...view.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value) {
-  if (typeof value !== "string") throw new VaultError("备份数据格式无效。", "INVALID_BACKUP");
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-function clonePlain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-function randomBytes(length) {
-  return crypto.getRandomValues(new Uint8Array(length));
-}
-
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -231,10 +256,6 @@ function itemCategory(item) {
   if (visibleFiles.some((file) => !String(file.type || "").startsWith("image/"))) return "file";
   if (visibleFiles.some((file) => String(file.type || "").startsWith("image/"))) return "image";
   return "note";
-}
-
-function itemHasImage(item) {
-  return (item.files || []).some((file) => String(file.type || "").startsWith("image/"));
 }
 
 function displayTitle(item) {
@@ -286,6 +307,8 @@ async function saveBlob(blob, defaultName, filters = []) {
   return { canceled: false, browserDownload: true };
 }
 
+/* ================= 设置与云同步配置 ================= */
+
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
@@ -312,6 +335,45 @@ function saveSettings() {
   );
 }
 
+function loadSyncConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SYNC_CONFIG_KEY) || "{}");
+    state.syncConfig = {
+      url: typeof saved.url === "string" ? saved.url.trim() : "",
+      token: typeof saved.token === "string" ? saved.token.trim() : "",
+      autoSync: saved.autoSync !== false
+    };
+  } catch {
+    state.syncConfig = { url: "", token: "", autoSync: true };
+  }
+}
+
+function saveSyncConfig() {
+  localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify(state.syncConfig));
+}
+
+function clearSyncConfig() {
+  state.syncConfig = { url: "", token: "", autoSync: true };
+  state.syncError = "";
+  state.lastSyncAt = 0;
+  state.cloudStats = null;
+  localStorage.removeItem(SYNC_CONFIG_KEY);
+}
+
+function isCloudConfigured() {
+  return Boolean(state.syncConfig.url && state.syncConfig.token);
+}
+
+function getSyncClient() {
+  if (!isCloudConfigured()) throw new VaultError("尚未配置云同步服务。", "SYNC_NOT_CONFIGURED");
+  return SyncCore.createSyncClient({
+    baseUrl: state.syncConfig.url,
+    token: state.syncConfig.token
+  });
+}
+
+/* ================= IndexedDB 存储层 ================= */
+
 async function openDatabase() {
   if (state.db) return state.db;
   state.db = await new Promise((resolve, reject) => {
@@ -323,6 +385,12 @@ async function openDatabase() {
       if (!db.objectStoreNames.contains("attachments")) {
         const store = db.createObjectStore("attachments", { keyPath: "id" });
         store.createIndex("itemId", "itemId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("sync_meta")) {
+        db.createObjectStore("sync_meta", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("tombstones")) {
+        db.createObjectStore("tombstones", { keyPath: "id" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -358,96 +426,133 @@ async function getAllRecords(storeName) {
   return requestResult(db.transaction(storeName, "readonly").objectStore(storeName).getAll());
 }
 
+async function getAllKeys(storeName) {
+  const db = await openDatabase();
+  return requestResult(db.transaction(storeName, "readonly").objectStore(storeName).getAllKeys());
+}
+
 async function getRecord(storeName, id) {
   const db = await openDatabase();
   return requestResult(db.transaction(storeName, "readonly").objectStore(storeName).get(id));
 }
 
-async function deriveKey(password, salt, iterations = PBKDF2_ITERATIONS) {
-  const material = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveKey"]
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt,
-      iterations,
-      hash: "SHA-256"
-    },
-    material,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
+async function getSyncCursor() {
+  const record = await getRecord("sync_meta", SYNC_CURSOR_ID);
+  return record || { id: SYNC_CURSOR_ID, vaultId: "", lastRev: 0, lastSyncAt: 0 };
 }
 
-async function encryptBytes(bytes, key, additionalData = "") {
-  const iv = randomBytes(12);
-  const algorithm = { name: "AES-GCM", iv };
-  if (additionalData) algorithm.additionalData = encoder.encode(additionalData);
-  const ciphertext = await crypto.subtle.encrypt(algorithm, key, bytes);
-  return { iv, ciphertext };
+async function saveSyncCursor(cursor) {
+  const db = await openDatabase();
+  const transaction = db.transaction("sync_meta", "readwrite");
+  transaction.objectStore("sync_meta").put({ ...cursor, id: SYNC_CURSOR_ID });
+  await transactionDone(transaction);
 }
 
-async function decryptBytes(ciphertext, iv, key, additionalData = "") {
-  const algorithm = { name: "AES-GCM", iv };
-  if (additionalData) algorithm.additionalData = encoder.encode(additionalData);
-  return crypto.subtle.decrypt(algorithm, key, ciphertext);
-}
-
-async function encryptText(value, key, additionalData = "") {
-  return encryptBytes(encoder.encode(value), key, additionalData);
-}
-
-async function decryptText(ciphertext, iv, key, additionalData = "") {
-  const plaintext = await decryptBytes(ciphertext, iv, key, additionalData);
-  return decoder.decode(plaintext);
-}
+/* ================= 端到端加密（v2 双层密钥 + v1 平滑迁移） ================= */
 
 async function createVault(password) {
-  const salt = randomBytes(16);
-  const key = await deriveKey(password, salt);
-  const meta = {
-    id: META_ID,
-    version: 1,
-    salt,
-    iterations: PBKDF2_ITERATIONS,
-    createdAt: Date.now()
-  };
-  const verifier = await encryptText(VERIFIER_TEXT, key, "verifier");
-  meta.verifier = verifier;
+  const created = await SyncCore.createVaultV2(password);
+  const db = await openDatabase();
+  const transaction = db.transaction(["meta", "sync_meta", "tombstones"], "readwrite");
+  transaction.objectStore("meta").put(created.meta);
+  transaction.objectStore("sync_meta").put({
+    id: SYNC_CURSOR_ID,
+    vaultId: created.meta.vaultId,
+    lastRev: 0,
+    lastSyncAt: 0
+  });
+  transaction.objectStore("tombstones").clear();
+  await transactionDone(transaction);
+  return created;
+}
+
+/**
+ * 将历史 v1 单层密钥密匣原子升级为 v2 双层 DEK/KEK 密匣，确保旧数据零丢失且可直接同步
+ */
+async function upgradeLocalVaultV1ToV2(password, oldKey, oldMeta) {
+  const itemRecords = await getAllRecords("items");
+  const attachmentRecords = await getAllRecords("attachments");
+
+  const plainItems = [];
+  for (const record of itemRecords) {
+    plainItems.push({
+      item: await decryptItemRecord(record, oldKey),
+      oldRecord: record
+    });
+  }
+  const plainAttachments = [];
+  for (const record of attachmentRecords) {
+    const plaintext = await SyncCore.decryptBytes(
+      record.ciphertext,
+      new Uint8Array(record.iv),
+      oldKey,
+      `attachment:${record.id}`
+    );
+    plainAttachments.push({ record, plaintext });
+  }
+
+  const created = await SyncCore.createVaultV2(password, crypto.randomUUID(), oldMeta.iterations || PBKDF2_ITERATIONS);
+  created.meta.createdAt = oldMeta.createdAt || Date.now();
+
+  const newItemRecords = [];
+  for (const { item } of plainItems) {
+    newItemRecords.push(
+      await encryptItemRecord(item, created.key, {
+        rev: 0,
+        dirty: true,
+        clientUpdatedAt: item.updatedAt || Date.now(),
+        attachmentIds: (item.files || []).map((f) => f.id)
+      })
+    );
+  }
+
+  const newAttachmentRecords = [];
+  for (const { record, plaintext } of plainAttachments) {
+    newAttachmentRecords.push(
+      await encryptAttachmentRecord(
+        record.itemId,
+        record.id,
+        plaintext,
+        record.contentType,
+        created.key,
+        { syncStatus: "pending_upload", size: plaintext.byteLength }
+      )
+    );
+  }
 
   const db = await openDatabase();
-  const transaction = db.transaction("meta", "readwrite");
-  transaction.objectStore("meta").put(meta);
+  const transaction = db.transaction(["meta", "items", "attachments", "sync_meta"], "readwrite");
+  transaction.objectStore("meta").put(created.meta);
+  for (const rec of newItemRecords) transaction.objectStore("items").put(rec);
+  for (const rec of newAttachmentRecords) transaction.objectStore("attachments").put(rec);
+  transaction.objectStore("sync_meta").put({
+    id: SYNC_CURSOR_ID,
+    vaultId: created.meta.vaultId,
+    lastRev: 0,
+    lastSyncAt: 0
+  });
   await transactionDone(transaction);
-  return { meta, key };
+  return created;
 }
 
-async function verifyPassword(password, meta) {
-  const key = await deriveKey(password, new Uint8Array(meta.salt), meta.iterations || PBKDF2_ITERATIONS);
-  const plaintext = await decryptText(
-    meta.verifier.ciphertext,
-    new Uint8Array(meta.verifier.iv),
-    key,
-    "verifier"
-  );
-  if (plaintext !== VERIFIER_TEXT) throw new VaultError("密码不正确。", "WRONG_PASSWORD");
-  return key;
-}
-
-async function encryptItemRecord(item, key = state.key) {
+async function encryptItemRecord(item, key = state.key, syncFields = {}) {
   const payload = JSON.stringify(item);
-  const encrypted = await encryptText(payload, key, `item:${item.id}`);
-  return { id: item.id, version: 1, ...encrypted };
+  const encrypted = await SyncCore.encryptText(payload, key, `item:${item.id}`);
+  return {
+    id: item.id,
+    version: 1,
+    rev: Number(syncFields.rev ?? 0),
+    dirty: Boolean(syncFields.dirty ?? false),
+    clientUpdatedAt: Number(syncFields.clientUpdatedAt ?? item.updatedAt ?? Date.now()),
+    attachmentIds: Array.isArray(syncFields.attachmentIds)
+      ? syncFields.attachmentIds
+      : (item.files || []).map((file) => file.id),
+    ...encrypted
+  };
 }
 
 async function decryptItemRecord(record, key = state.key) {
-  const payload = await decryptText(
+  const payload = await SyncCore.decryptText(
     record.ciphertext,
     new Uint8Array(record.iv),
     key,
@@ -458,31 +563,73 @@ async function decryptItemRecord(record, key = state.key) {
   return item;
 }
 
-async function encryptAttachmentRecord(itemId, fileId, bytes, type, key = state.key) {
-  const encrypted = await encryptBytes(bytes, key, `attachment:${fileId}`);
+async function encryptAttachmentRecord(itemId, fileId, bytes, type, key = state.key, extra = {}) {
+  const encrypted = await SyncCore.encryptBytes(bytes, key, `attachment:${fileId}`);
+  const plainSize = bytes?.byteLength ?? extra.size ?? 0;
   return {
     id: fileId,
     itemId,
     version: 1,
     contentType: type || "application/octet-stream",
+    size: Number(extra.size ?? plainSize),
+    syncStatus: extra.syncStatus || "pending_upload",
     ...encrypted
   };
 }
+
+/* ================= 内存清理与反馈 ================= */
 
 function revokeObjectUrls() {
   for (const url of state.objectUrls) URL.revokeObjectURL(url);
   state.objectUrls.clear();
 }
 
+function clearAttachmentMemoryCache() {
+  state.attachmentCache.clear();
+  state.attachmentCacheBytes = 0;
+}
+
+function putMemoryAttachmentCache(attachmentId, entry) {
+  const size = entry?.blob?.size || 0;
+  // 大文件（如 20～40 MB）绝不常驻内存，防止 iPad / 手机浏览器内存溢出
+  if (size <= 0 || size > MEMORY_CACHE_MAX_ITEM_BYTES) return;
+  if (state.attachmentCache.has(attachmentId)) {
+    const prev = state.attachmentCache.get(attachmentId);
+    state.attachmentCacheBytes -= prev?.blob?.size || 0;
+    state.attachmentCache.delete(attachmentId);
+  }
+  while (state.attachmentCacheBytes + size > MEMORY_CACHE_MAX_TOTAL_BYTES && state.attachmentCache.size > 0) {
+    const oldestKey = state.attachmentCache.keys().next().value;
+    const oldest = state.attachmentCache.get(oldestKey);
+    state.attachmentCache.delete(oldestKey);
+    state.attachmentCacheBytes -= oldest?.blob?.size || 0;
+  }
+  state.attachmentCache.set(attachmentId, entry);
+  state.attachmentCacheBytes += size;
+}
+
+function zeroOutDek() {
+  if (state.dekRaw instanceof Uint8Array) {
+    state.dekRaw.fill(0);
+  }
+  state.dekRaw = null;
+}
+
 function clearSensitiveState() {
   state.key = null;
+  zeroOutDek();
   state.meta = null;
   state.items = [];
+  state.localAttachmentIds.clear();
   state.detailItemId = null;
   state.editor = null;
   state.editorDirty = false;
+  if (state.autoSyncTimer) {
+    clearTimeout(state.autoSyncTimer);
+    state.autoSyncTimer = null;
+  }
   revokeObjectUrls();
-  state.attachmentCache.clear();
+  clearAttachmentMemoryCache();
   dom.editorForm?.reset();
   dom.editorFiles.replaceChildren();
   dom.unlockPassword.value = "";
@@ -491,11 +638,17 @@ function clearSensitiveState() {
   dom.confirmNewPassword.value = "";
 }
 
-function showBusy(title = "正在处理…", text = "所有处理都在本机完成") {
+function showBusy(title = "正在处理…", text = "所有加密处理都在本机完成") {
   state.busyDepth += 1;
   dom.busyTitle.textContent = title;
   dom.busyText.textContent = text;
   dom.busyOverlay.hidden = false;
+}
+
+function updateBusyText(title, text) {
+  if (state.busyDepth <= 0) return;
+  if (title) dom.busyTitle.textContent = title;
+  if (text !== undefined) dom.busyText.textContent = text;
 }
 
 function hideBusy() {
@@ -508,12 +661,23 @@ function toast(message, type = "success") {
   element.append(createIcon(type === "error" ? "alert" : "check"));
   element.append(createElement("span", "", message));
   dom.toastRegion.append(element);
-  setTimeout(() => element.remove(), 3600);
+  setTimeout(() => element.remove(), 3800);
 }
 
 function setFormError(element, message = "") {
   element.textContent = message;
 }
+
+function friendlyError(error) {
+  if (!error) return "发生未知错误。";
+  if (error.code === "WRONG_PASSWORD" || error.name === "OperationError") return "主密码不正确。";
+  if (error.name === "QuotaExceededError") return "本机存储空间不足，请在设置中清理已同步缓存或删除部分附件。";
+  if (error.name === "NotAllowedError") return "浏览器阻止了本地存储，请检查网站权限。";
+  if (error.name === "InvalidStateError") return "操作状态已改变，请重试。";
+  return error.message || String(error);
+}
+
+/* ================= 密码强度与锁屏 ================= */
 
 function passwordStrength(password) {
   let score = 0;
@@ -537,7 +701,17 @@ function updateStrength() {
   dom.strengthText.textContent = labels[score];
 }
 
+function updateLockModePill() {
+  if (!dom.lockModePill) return;
+  dom.lockModePill.replaceChildren();
+  dom.lockModePill.append(createElement("span", "status-dot"));
+  dom.lockModePill.append(
+    document.createTextNode(isCloudConfigured() ? "已连接云同步 · 端到端加密" : "端到端加密 · 离线可用")
+  );
+}
+
 async function initializeLockScreen() {
+  updateLockModePill();
   try {
     await openDatabase();
     const meta = await getMeta();
@@ -579,18 +753,19 @@ async function handleSetup(event) {
 
   const submit = dom.setupPanel.querySelector('[type="submit"]');
   submit.disabled = true;
-  showBusy("正在创建密匣…", "正在派生加密密钥");
+  showBusy("正在创建密匣…", "正在派生双层加密密钥");
   try {
     const existing = await getMeta();
     if (existing) throw new VaultError("密匣已经存在，请刷新后解锁。", "ALREADY_EXISTS");
     const created = await createVault(password);
     state.meta = created.meta;
     state.key = created.key;
+    state.dekRaw = created.dekRaw;
     dom.setupPassword.value = "";
     dom.setupConfirm.value = "";
     updateStrength();
     await enterVault();
-    toast("密匣已建立，内容将只保存在这台设备上。");
+    toast("密匣已建立，可在“设置与备份”中开启三端云同步。");
   } catch (error) {
     setFormError(dom.setupError, friendlyError(error));
   } finally {
@@ -610,19 +785,31 @@ async function handleUnlock(event) {
   dom.unlockButton.disabled = true;
   showBusy("正在解锁…", "密钥只保留在本页内存中");
   try {
-    const meta = await getMeta();
+    let meta = await getMeta();
     if (!meta) {
       clearSensitiveState();
       await showLockScreen(true);
-      throw new VaultError("本机还没有密匣，请先建立。", "NO_VAULT");
+      throw new VaultError("本机还没有密匣，请先建立或从云端连接。", "NO_VAULT");
     }
-    const key = await verifyPassword(password, meta);
+    let unlocked = await SyncCore.unlockVaultAny(password, meta);
+    if (unlocked.isV1) {
+      updateBusyText("正在升级密匣格式…", "一次性升级到双层密钥以支持跨端同步");
+      const upgraded = await upgradeLocalVaultV1ToV2(password, unlocked.key, meta);
+      meta = upgraded.meta;
+      unlocked = { key: upgraded.key, dekRaw: upgraded.dekRaw, isV1: false };
+    }
     state.meta = meta;
-    state.key = key;
+    state.key = unlocked.key;
+    state.dekRaw = unlocked.dekRaw;
     dom.unlockPassword.value = "";
     state.unlockFailures = 0;
+    const cursor = await getSyncCursor();
+    state.lastSyncAt = Number(cursor.lastSyncAt || 0);
     await enterVault();
     toast("已解锁。");
+    if (isCloudConfigured() && state.syncConfig.autoSync) {
+      runCloudSync({ silent: true }).catch(() => {});
+    }
   } catch (error) {
     state.unlockFailures += 1;
     const delay = Math.min(5000, 450 * state.unlockFailures ** 2);
@@ -648,6 +835,7 @@ async function enterVault() {
   dom.lockView.hidden = true;
   dom.vaultView.hidden = false;
   closeSidebar();
+  updateSyncUi();
   renderAll();
   updateStorageEstimate();
   resetIdleTimer();
@@ -656,7 +844,11 @@ async function enterVault() {
 
 async function loadItems() {
   if (!state.key) return;
-  const records = await getAllRecords("items");
+  const [records, attachmentKeys] = await Promise.all([
+    getAllRecords("items"),
+    getAllKeys("attachments")
+  ]);
+  state.localAttachmentIds = new Set(attachmentKeys.map(String));
   const items = [];
   let failed = 0;
   for (const record of records) {
@@ -672,23 +864,12 @@ async function loadItems() {
 
 async function showLockScreen(forceUnlockPanel = false) {
   for (const dialog of $$("dialog[open]")) dialog.close();
-  state.key = null;
-  state.items = [];
-  state.detailItemId = null;
-  state.editor = null;
-  state.editorDirty = false;
-  revokeObjectUrls();
-  state.attachmentCache.clear();
-  dom.editorForm.reset();
-  dom.editorFiles.replaceChildren();
-  dom.unlockPassword.value = "";
-  dom.currentPassword.value = "";
-  dom.newPassword.value = "";
-  dom.confirmNewPassword.value = "";
+  clearSensitiveState();
   dom.vaultView.hidden = true;
   dom.lockView.hidden = false;
   closeSidebar();
   clearIdleTimer();
+  updateLockModePill();
   try {
     const meta = await getMeta();
     state.meta = null;
@@ -734,14 +915,7 @@ function registerActivity(event) {
   resetIdleTimer();
 }
 
-function friendlyError(error) {
-  if (!error) return "发生未知错误。";
-  if (error.code === "WRONG_PASSWORD" || error.name === "OperationError") return "密码不正确。";
-  if (error.name === "QuotaExceededError") return "本地存储空间不足，请删除部分附件后重试。";
-  if (error.name === "NotAllowedError") return "浏览器阻止了本地存储，请检查网站权限。";
-  if (error.name === "InvalidStateError") return "操作状态已改变，请重试。";
-  return error.message || String(error);
-}
+/* ================= 列表视图与渲染 ================= */
 
 function activeItems() {
   return state.items.filter((item) => !item.deletedAt);
@@ -794,6 +968,10 @@ function renderTags() {
   }
 }
 
+function fileSize(item) {
+  return (item.files || []).reduce((total, file) => total + Number(file.size || 0), 0);
+}
+
 function sortItems(items) {
   const copy = [...items];
   if (state.sort === "created") {
@@ -807,10 +985,6 @@ function sortItems(items) {
   }
   copy.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   return copy;
-}
-
-function fileSize(item) {
-  return (item.files || []).reduce((total, file) => total + Number(file.size || 0), 0);
 }
 
 function matchesView(item) {
@@ -907,11 +1081,21 @@ function createItemCard(item) {
 
   const preview = createElement("div", "card-preview");
   const previewFile = (item.files || []).find((file) => String(file.type || "").startsWith("image/"));
-  if (previewFile) {
+  const canAutoPreview =
+    previewFile &&
+    (state.localAttachmentIds.has(previewFile.id) ||
+      (isCloudConfigured() && Number(previewFile.size || 0) <= CARD_IMAGE_PULL_MAX_BYTES));
+
+  if (canAutoPreview) {
     const image = document.createElement("img");
     image.alt = "";
     preview.append(image);
-    loadAttachmentBlob(previewFile.id)
+    loadAttachmentBlob(previewFile.id, {
+      allowCloud: Number(previewFile.size || 0) <= CARD_IMAGE_PULL_MAX_BYTES,
+      itemId: item.id,
+      contentType: previewFile.type,
+      fileSize: previewFile.size
+    })
       .then(({ blob }) => {
         if (!state.key || !preview.isConnected) return;
         const url = URL.createObjectURL(blob);
@@ -1002,6 +1186,8 @@ function getItem(id) {
   return state.items.find((item) => item.id === id);
 }
 
+/* ================= 编辑器与本地保存 ================= */
+
 function newPendingFile(file) {
   return {
     id: crypto.randomUUID(),
@@ -1084,7 +1270,7 @@ function addFilesToEditor(fileList) {
   const errors = [];
   for (const file of incoming.slice(0, 100)) {
     if (file.size > MAX_FILE_BYTES) {
-      errors.push(`${file.name} 超过 250 MB`);
+      errors.push(`${file.name} 超过 95 MB 同步上限`);
       continue;
     }
     const duplicate = state.editor.files.some(
@@ -1115,14 +1301,15 @@ async function saveEditor(event) {
   }
   for (const file of files) {
     if (file.size > MAX_FILE_BYTES) {
-      setFormError(dom.editorError, `${file.name} 超过 250 MB。`);
+      setFormError(dom.editorError, `${file.name} 超过 95 MB 同步上限。`);
       return;
     }
   }
 
   const now = Date.now();
+  const itemId = state.editor.itemId || crypto.randomUUID();
   const item = {
-    id: state.editor.itemId || crypto.randomUUID(),
+    id: itemId,
     title,
     content,
     tags,
@@ -1134,9 +1321,10 @@ async function saveEditor(event) {
   };
 
   dom.saveEditor.disabled = true;
-  showBusy(files.some((file) => file.isNew) ? "正在加密附件…" : "正在保存…", "每一份内容都单独加密");
+  showBusy(files.some((file) => file.isNew) ? "正在加密附件…" : "正在保存…", "每一份内容都单独在本机加密");
   try {
     const oldItem = state.editor.itemId ? getItem(state.editor.itemId) : null;
+    const existingRaw = state.editor.itemId ? await getRecord("items", state.editor.itemId) : null;
     const oldIds = new Set((oldItem?.files || []).map((file) => file.id));
     const currentIds = new Set(item.files.map((file) => file.id));
     const newFiles = files.filter((file) => file.isNew);
@@ -1144,10 +1332,19 @@ async function saveEditor(event) {
     for (const file of newFiles) {
       const bytes = await file.file.arrayBuffer();
       encryptedAttachments.push(
-        await encryptAttachmentRecord(item.id, file.id, bytes, file.type)
+        await encryptAttachmentRecord(item.id, file.id, bytes, file.type, state.key, {
+          syncStatus: "pending_upload",
+          size: bytes.byteLength
+        })
       );
     }
-    const itemRecord = await encryptItemRecord(item);
+    const itemRecord = await encryptItemRecord(item, state.key, {
+      rev: existingRaw?.rev || 0,
+      dirty: true,
+      clientUpdatedAt: now,
+      attachmentIds: item.files.map((f) => f.id)
+    });
+
     const db = await openDatabase();
     const transaction = db.transaction(["items", "attachments"], "readwrite");
     transaction.objectStore("items").put(itemRecord);
@@ -1157,7 +1354,13 @@ async function saveEditor(event) {
     }
     await transactionDone(transaction);
 
-    for (const file of files) state.attachmentCache.delete(file.id);
+    for (const file of files) {
+      if (state.attachmentCache.has(file.id)) {
+        const cached = state.attachmentCache.get(file.id);
+        state.attachmentCacheBytes -= cached?.blob?.size || 0;
+        state.attachmentCache.delete(file.id);
+      }
+    }
     state.editor = null;
     state.editorDirty = false;
     dom.editorDialog.close();
@@ -1169,6 +1372,7 @@ async function saveEditor(event) {
       minute: "2-digit"
     }).format(new Date())}`;
     toast(oldItem ? "更改已加密保存。" : "新备忘录已加密保存。");
+    scheduleAutoSync();
   } catch (error) {
     setFormError(dom.editorError, friendlyError(error));
   } finally {
@@ -1177,23 +1381,59 @@ async function saveEditor(event) {
   }
 }
 
-async function loadAttachmentBlob(attachmentId) {
+/* ================= 附件按需读取（本地优先 + 云端按需拉取） ================= */
+
+async function loadAttachmentBlob(
+  attachmentId,
+  { allowCloud = false, onProgress = null, itemId = "", contentType = "application/octet-stream", fileSize = 0 } = {}
+) {
   const cached = state.attachmentCache.get(attachmentId);
   if (cached) return cached;
   if (!state.key) throw new VaultError("密匣已上锁。", "LOCKED");
-  const record = await getRecord("attachments", attachmentId);
-  if (!record) throw new VaultError("附件不存在。", "MISSING_ATTACHMENT");
-  const plaintext = await decryptBytes(
+
+  let record = await getRecord("attachments", attachmentId);
+  if (!record) {
+    if (!allowCloud || !isCloudConfigured()) {
+      throw new VaultError("附件仅保存在云端或尚未下载。", "REMOTE_ATTACHMENT");
+    }
+    const client = getSyncClient();
+    const framedBytes = await client.downloadAttachment(attachmentId, onProgress);
+    const { iv, ciphertext } = SyncCore.unpackEncryptedAttachment(framedBytes);
+    record = {
+      id: attachmentId,
+      itemId: String(itemId || ""),
+      version: 1,
+      contentType: contentType || "application/octet-stream",
+      size: Number(fileSize || ciphertext.byteLength),
+      syncStatus: "synced",
+      iv,
+      ciphertext
+    };
+    // 尝试将密文写入本机 IndexedDB 缓存；若设备配额不足则跳过落盘，仍允许本次解密下载
+    try {
+      const db = await openDatabase();
+      const tx = db.transaction("attachments", "readwrite");
+      tx.objectStore("attachments").put(record);
+      await transactionDone(tx);
+      state.localAttachmentIds.add(attachmentId);
+    } catch {
+      // 忽略缓存写入配额错误
+    }
+  }
+
+  const plaintext = await SyncCore.decryptBytes(
     record.ciphertext,
     new Uint8Array(record.iv),
     state.key,
     `attachment:${attachmentId}`
   );
-  const blob = new Blob([plaintext], { type: record.contentType || "application/octet-stream" });
+  const blob = new Blob([plaintext], { type: record.contentType || contentType || "application/octet-stream" });
   const result = { blob, record };
-  state.attachmentCache.set(attachmentId, result);
+  putMemoryAttachmentCache(attachmentId, result);
   return result;
 }
+
+/* ================= 详情页与回收站恢复 ================= */
 
 async function openDetail(itemId) {
   if (!state.key) return;
@@ -1212,9 +1452,11 @@ function renderDetail(item) {
   dom.detailBadges.replaceChildren();
   const categoryBadge = createElement("span", "badge");
   categoryBadge.append(createIcon(category));
-  categoryBadge.append(document.createTextNode(
-    category === "note" ? "文字备忘" : category === "image" ? "图片备忘" : "文件归档"
-  ));
+  categoryBadge.append(
+    document.createTextNode(
+      category === "note" ? "文字备忘" : category === "image" ? "图片备忘" : "文件归档"
+    )
+  );
   dom.detailBadges.append(categoryBadge);
   if (item.pinned) {
     const pinnedBadge = createElement("span", "badge neutral");
@@ -1237,6 +1479,7 @@ function renderDetail(item) {
   dom.detailPin.classList.toggle("active", Boolean(item.pinned));
   dom.detailPin.disabled = Boolean(item.deletedAt);
   dom.detailEdit.disabled = Boolean(item.deletedAt);
+  dom.detailRestore.hidden = !item.deletedAt;
   dom.detailTrash.replaceChildren();
   dom.detailTrash.append(createIcon("trash"));
   dom.detailTrash.append(document.createTextNode(item.deletedAt ? "永久删除" : "移到回收站"));
@@ -1256,8 +1499,17 @@ async function renderDetailAttachments(item) {
 
   if (imageFiles.length) {
     const gallery = createElement("div", "image-gallery");
+    const remoteLargeImages = [];
     dom.detailAttachments.append(gallery);
+
     for (const file of imageFiles) {
+      const hasLocal = state.localAttachmentIds.has(file.id);
+      const allowAutoPull = hasLocal || (isCloudConfigured() && Number(file.size || 0) <= AUTO_IMAGE_PULL_MAX_BYTES);
+      if (!allowAutoPull) {
+        remoteLargeImages.push(file);
+        continue;
+      }
+
       const card = createElement("div", "image-preview-card");
       const img = document.createElement("img");
       img.alt = file.name;
@@ -1266,7 +1518,12 @@ async function renderDetailAttachments(item) {
       card.append(img, overlay);
       gallery.append(card);
       try {
-        const { blob } = await loadAttachmentBlob(file.id);
+        const { blob } = await loadAttachmentBlob(file.id, {
+          allowCloud: isCloudConfigured() && Number(file.size || 0) <= AUTO_IMAGE_PULL_MAX_BYTES,
+          itemId: item.id,
+          contentType: file.type,
+          fileSize: file.size
+        });
         if (state.detailItemId !== item.id || !card.isConnected) return;
         const url = URL.createObjectURL(blob);
         state.objectUrls.add(url);
@@ -1274,8 +1531,13 @@ async function renderDetailAttachments(item) {
         card.title = `${file.name} · 点击打开原图`;
         card.addEventListener("click", () => openImageViewer(url, file.name));
       } catch {
-        card.replaceWith(createFileCard(file, item, true));
+        card.replaceWith(createFileCard(file, item, !isCloudConfigured()));
       }
+    }
+
+    if (!gallery.children.length) gallery.remove();
+    if (remoteLargeImages.length) {
+      otherFiles.unshift(...remoteLargeImages);
     }
   }
 
@@ -1294,28 +1556,59 @@ function openImageViewer(url, name) {
 }
 
 function createFileCard(file, item, failed = false) {
-  const card = createElement("div", "detail-file-card");
+  const hasLocal = state.localAttachmentIds.has(file.id);
+  const isRemoteOnly = !hasLocal && isCloudConfigured();
+  const card = createElement("div", `detail-file-card${isRemoteOnly ? " remote-only" : ""}`);
   const icon = createElement("span", "attachment-icon");
-  icon.append(createIcon(failed ? "alert" : "fileView"));
+  icon.append(createIcon(failed ? "alert" : isRemoteOnly ? "cloud" : "fileView"));
   const info = createElement("div");
-  info.append(createElement("b", "", file.name));
-  info.append(createElement("small", "", failed ? "无法解密" : `${fileKindLabel(file.type, file.name)} · ${formatBytes(file.size)}`));
+  const titleEl = createElement("b", "", file.name);
+  if (isRemoteOnly) {
+    titleEl.append(createElement("span", "cloud-badge", "云端"));
+  }
+  info.append(titleEl);
+  const subText = failed
+    ? "无法解密或本机未缓存"
+    : isRemoteOnly
+      ? `${fileKindLabel(file.type, file.name)} · ${formatBytes(file.size)} · 点击按需下载解密`
+      : `${fileKindLabel(file.type, file.name)} · ${formatBytes(file.size)}`;
+  info.append(createElement("small", "", subText));
+
   const download = createElement("button", "icon-button");
   download.type = "button";
-  download.disabled = failed || Boolean(item.deletedAt);
-  download.title = item.deletedAt ? "回收站中的附件不可下载" : "解密并下载";
+  download.disabled = failed || Boolean(item.deletedAt) || (!hasLocal && !isCloudConfigured());
+  download.title = item.deletedAt
+    ? "回收站中的附件不可下载"
+    : isRemoteOnly
+      ? "从云端下载并解密"
+      : "解密并下载";
   download.append(createIcon("download"));
-  download.addEventListener("click", () => downloadAttachment(file));
+  download.addEventListener("click", () => downloadAttachment(file, item));
   card.append(icon, info, download);
   return card;
 }
 
-async function downloadAttachment(file) {
-  showBusy("正在解密文件…", file.name);
+async function downloadAttachment(file, item) {
+  const isRemote = !state.localAttachmentIds.has(file.id);
+  showBusy(isRemote ? "正在从云端下载附件…" : "正在解密文件…", file.name);
   try {
-    const { blob } = await loadAttachmentBlob(file.id);
+    const { blob } = await loadAttachmentBlob(file.id, {
+      allowCloud: true,
+      itemId: item?.id || "",
+      contentType: file.type,
+      fileSize: file.size,
+      onProgress: (loaded, total) => {
+        const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        updateBusyText("正在从云端下载附件…", `${file.name} · ${pct}%（${formatBytes(loaded)} / ${formatBytes(total || file.size)}）`);
+      }
+    });
+    updateBusyText("正在保存解密文件…", file.name);
     const result = await saveBlob(blob, sanitizeFileName(file.name));
     if (!result?.canceled) toast(`${file.name} 已解密保存。`);
+    if (state.detailItemId && item?.id === state.detailItemId) {
+      renderDetail(getItem(item.id) || item);
+    }
+    updateStorageEstimate();
   } catch (error) {
     toast(friendlyError(error), "error");
   } finally {
@@ -1325,7 +1618,13 @@ async function downloadAttachment(file) {
 
 async function persistItem(item) {
   if (!state.key) throw new VaultError("密匣已上锁。", "LOCKED");
-  const record = await encryptItemRecord(item);
+  const existingRaw = await getRecord("items", item.id);
+  const record = await encryptItemRecord(item, state.key, {
+    rev: existingRaw?.rev || 0,
+    dirty: true,
+    clientUpdatedAt: item.updatedAt || Date.now(),
+    attachmentIds: (item.files || []).map((f) => f.id)
+  });
   const db = await openDatabase();
   const transaction = db.transaction("items", "readwrite");
   transaction.objectStore("items").put(record);
@@ -1333,6 +1632,7 @@ async function persistItem(item) {
   const index = state.items.findIndex((candidate) => candidate.id === item.id);
   if (index >= 0) state.items[index] = item;
   else state.items.push(item);
+  scheduleAutoSync();
 }
 
 async function togglePinned() {
@@ -1354,22 +1654,34 @@ async function trashOrDeleteDetail() {
   if (!item || !state.key) return;
   if (item.deletedAt) {
     const expected = displayTitle(item);
-    const confirmed = window.confirm(`永久删除“${expected}”及其附件？\n\n此操作无法撤销。`);
+    const confirmed = window.confirm(
+      `永久删除“${expected}”及其附件？\n\n此操作无法撤销${isCloudConfigured() ? "，并将在下次同步时从云端一并清除" : ""}。`
+    );
     if (!confirmed) return;
     showBusy("正在永久删除…", "从本机移除加密记录");
     try {
+      const existingRaw = await getRecord("items", item.id);
       const db = await openDatabase();
-      const transaction = db.transaction(["items", "attachments"], "readwrite");
+      const transaction = db.transaction(["items", "attachments", "tombstones"], "readwrite");
       transaction.objectStore("items").delete(item.id);
       const attachmentStore = transaction.objectStore("attachments");
       for (const file of item.files || []) attachmentStore.delete(file.id);
+      // 曾经同步到云端的条目需要记录墓碑，便于通知云端和其他设备同步删除
+      if (existingRaw && Number(existingRaw.rev || 0) > 0) {
+        transaction.objectStore("tombstones").put({
+          id: item.id,
+          baseRev: Number(existingRaw.rev || 0),
+          deletedAt: Date.now()
+        });
+      }
       await transactionDone(transaction);
       dom.detailDialog.close();
       state.detailItemId = null;
       await loadItems();
       renderAll();
       updateStorageEstimate();
-      toast("内容已从本机永久删除。");
+      toast("内容已永久删除。");
+      scheduleAutoSync();
     } catch (error) {
       toast(friendlyError(error), "error");
     } finally {
@@ -1403,40 +1715,579 @@ async function restoreDetailItem() {
   }
 }
 
+/* ================= 跨端云同步引擎 ================= */
+
+function updateSyncUi({ message = "", progress = null } = {}) {
+  const configured = isCloudConfigured();
+  dom.syncCard.classList.toggle("connected", configured && !state.syncError);
+  dom.syncCard.classList.toggle("error", Boolean(state.syncError));
+  dom.syncNowBtn.hidden = !configured;
+  dom.headerSyncBtn.hidden = !configured;
+  dom.syncNowBtn.classList.toggle("spinning", state.syncing);
+  dom.headerSyncBtn.classList.toggle("spinning", state.syncing);
+  dom.syncNowBtn.disabled = state.syncing;
+  dom.headerSyncBtn.disabled = state.syncing;
+
+  if (!configured) {
+    dom.syncCardTitle.textContent = "未开启云同步";
+    dom.syncCardMeta.textContent = "在“设置与备份”中配置后可三端互通";
+  } else if (state.syncing) {
+    dom.syncCardTitle.textContent = "正在同步…";
+    dom.syncCardMeta.textContent = message || "正在对齐加密数据";
+  } else if (state.syncError) {
+    dom.syncCardTitle.textContent = "同步受阻";
+    dom.syncCardMeta.textContent = state.syncError;
+  } else {
+    dom.syncCardTitle.textContent = "云同步已就绪";
+    dom.syncCardMeta.textContent = state.lastSyncAt
+      ? `上次同步：${relativeDate(state.lastSyncAt)}`
+      : "已连接，点击右侧立即同步";
+  }
+
+  if (typeof progress === "number") {
+    dom.syncProgressWrap.hidden = false;
+    dom.syncProgressBar.style.width = `${Math.max(4, Math.min(100, progress))}%`;
+  } else {
+    dom.syncProgressWrap.hidden = true;
+    dom.syncProgressBar.style.width = "0%";
+  }
+
+  dom.footerModeStatus.replaceChildren();
+  dom.footerModeStatus.append(createElement("span", "status-dot"));
+  dom.footerModeStatus.append(
+    document.createTextNode(configured ? "端到端加密 · 云同步已启用" : "本地加密运行中")
+  );
+
+  if (dom.settingsSyncSummary) {
+    if (!configured) {
+      dom.settingsSyncSummary.textContent =
+        "未配置。填写 Cloudflare Workers 同步地址与个人密钥后，可在 Windows、Android 与 iPad 间同步密文数据。";
+      dom.settingsSyncNow.hidden = true;
+      dom.settingsFooterNote.replaceChildren(createIcon("lock"), document.createTextNode("本地加密 · 未连接云端"));
+    } else {
+      const statsHint = state.cloudStats
+        ? ` · 云端 ${state.cloudStats.activeItems} 条记录，${state.cloudStats.attachmentCount} 个附件（${formatBytes(state.cloudStats.attachmentBytes)}）`
+        : "";
+      dom.settingsSyncSummary.textContent = `已连接 ${state.syncConfig.url}${statsHint}`;
+      dom.settingsSyncNow.hidden = false;
+      dom.settingsFooterNote.replaceChildren(createIcon("cloud"), document.createTextNode("端到端加密 · 云端仅存密文"));
+    }
+  }
+}
+
+function scheduleAutoSync(delayMs = 1200) {
+  if (!state.key || !isCloudConfigured() || !state.syncConfig.autoSync) return;
+  if (state.autoSyncTimer) clearTimeout(state.autoSyncTimer);
+  state.autoSyncTimer = setTimeout(() => {
+    state.autoSyncTimer = null;
+    if (state.key && isCloudConfigured() && !state.syncing) {
+      runCloudSync({ silent: true }).catch(() => {});
+    }
+  }, delayMs);
+}
+
+/**
+ * 将本地待推送记录与云端冲突记录合并：云端覆盖原 ID，本地未推送改动生成新冲突副本
+ */
+async function resolveConflictRecord(localRawRecord, serverRecord) {
+  let conflictCopyRecord = null;
+  let conflictAttachments = [];
+  try {
+    const localPlain = await decryptItemRecord(localRawRecord);
+    const conflictCopy = SyncCore.buildConflictCopyItem(localPlain);
+    // 若本地条目有附件，保留相同附件引用（附件内容按 UUID 不可变）
+    conflictCopyRecord = await encryptItemRecord(conflictCopy, state.key, {
+      rev: 0,
+      dirty: true,
+      clientUpdatedAt: conflictCopy.updatedAt,
+      attachmentIds: (conflictCopy.files || []).map((f) => f.id)
+    });
+    conflictAttachments = conflictCopy.files || [];
+  } catch {
+    conflictCopyRecord = null;
+  }
+
+  const db = await openDatabase();
+  const tx = db.transaction(["items", "attachments"], "readwrite");
+  if (serverRecord.isDeleted) {
+    tx.objectStore("items").delete(serverRecord.id);
+  } else {
+    tx.objectStore("items").put({
+      id: serverRecord.id,
+      version: 1,
+      rev: Number(serverRecord.rev),
+      dirty: false,
+      clientUpdatedAt: Number(serverRecord.clientUpdatedAt || serverRecord.updatedAt || Date.now()),
+      attachmentIds: Array.isArray(serverRecord.attachmentIds) ? serverRecord.attachmentIds : [],
+      iv: SyncCore.base64ToBytes(serverRecord.iv),
+      ciphertext: SyncCore.toArrayBuffer(SyncCore.base64ToBytes(serverRecord.ciphertext))
+    });
+  }
+  if (conflictCopyRecord) {
+    tx.objectStore("items").put(conflictCopyRecord);
+  }
+  await transactionDone(tx);
+  return { createdCopy: Boolean(conflictCopyRecord), conflictAttachments };
+}
+
+async function markAllLocalDataDirty() {
+  const [items, attachments] = await Promise.all([
+    getAllRecords("items"),
+    getAllRecords("attachments")
+  ]);
+  const db = await openDatabase();
+  const tx = db.transaction(["items", "attachments"], "readwrite");
+  for (const rec of items) {
+    tx.objectStore("items").put({ ...rec, rev: 0, dirty: true });
+  }
+  for (const att of attachments) {
+    tx.objectStore("attachments").put({ ...att, syncStatus: "pending_upload" });
+  }
+  await transactionDone(tx);
+}
+
+/**
+ * 核心同步流程：Meta 对齐 -> 增量拉取 -> 上传待传附件 -> 推送变更/墓碑 -> 刷新视图
+ */
+async function runCloudSync({ silent = false, interactive = false, forceResetCloud = false } = {}) {
+  if (!state.key || !state.meta || !isCloudConfigured()) return;
+  if (state.syncing) return;
+
+  state.syncing = true;
+  state.syncError = "";
+  updateSyncUi({ message: "正在连接云端…", progress: 8 });
+
+  let conflictCount = 0;
+  let pulledCount = 0;
+  let pushedCount = 0;
+
+  try {
+    const client = getSyncClient();
+    const localMeta = state.meta;
+    if (localMeta.version !== SyncCore.VAULT_VERSION_V2 || !localMeta.vaultId) {
+      throw new VaultError("请重新解锁密匣以完成 v2 双层密钥升级。", "NEED_UPGRADE");
+    }
+
+    // 1. 核对并初始化/对齐云端 Meta
+    updateSyncUi({ message: "校验云端密匣状态…", progress: 15 });
+    const cloudMetaResp = await client.getMeta();
+
+    if (!cloudMetaResp.exists || forceResetCloud) {
+      const payload = SyncCore.serializeMetaForCloud(localMeta);
+      await client.putMeta({
+        ...payload,
+        expectedKeyVersion: cloudMetaResp.exists ? cloudMetaResp.keyVersion : 0,
+        forceReset: Boolean(forceResetCloud)
+      });
+      await markAllLocalDataDirty();
+      await saveSyncCursor({ vaultId: localMeta.vaultId, lastRev: 0, lastSyncAt: 0 });
+    } else if (cloudMetaResp.vaultId !== localMeta.vaultId) {
+      if (interactive) {
+        const overwrite = window.confirm(
+          "云端已存在另一个密匣！\n\n点击“确定”将用当前设备的内容覆盖云端密匣；\n点击“取消”将中止同步（如需改用云端密匣，请上锁后在登录页点击“云同步连接”）。"
+        );
+        if (overwrite) {
+          state.syncing = false;
+          return runCloudSync({ silent, interactive: false, forceResetCloud: true });
+        }
+      }
+      throw new VaultError("云端密匣与本机不一致，已保护停止同步。", "VAULT_MISMATCH");
+    } else if (Number(cloudMetaResp.keyVersion) > Number(localMeta.keyVersion || 1)) {
+      // 另一台设备更改了主密码：拉取新包装好的 DEK 元数据并要求重新用新密码解锁
+      const updatedMeta = SyncCore.deserializeMetaFromCloud(cloudMetaResp);
+      const db = await openDatabase();
+      const tx = db.transaction("meta", "readwrite");
+      tx.objectStore("meta").put(updatedMeta);
+      await transactionDone(tx);
+      state.syncing = false;
+      await showLockScreen(true);
+      toast("检测到另一台设备更新了主密码，请使用新密码重新解锁。", "error");
+      return;
+    } else if (Number(localMeta.keyVersion || 1) > Number(cloudMetaResp.keyVersion)) {
+      const payload = SyncCore.serializeMetaForCloud(localMeta);
+      await client.putMeta({
+        ...payload,
+        expectedKeyVersion: Number(cloudMetaResp.keyVersion)
+      });
+    }
+
+    // 2. 增量拉取云端变更
+    let cursor = await getSyncCursor();
+    if (cursor.vaultId !== localMeta.vaultId) {
+      cursor = { id: SYNC_CURSOR_ID, vaultId: localMeta.vaultId, lastRev: 0, lastSyncAt: 0 };
+    }
+    let since = Number(cursor.lastRev || 0);
+    let hasMore = true;
+    while (hasMore) {
+      updateSyncUi({ message: "正在拉取云端更新…", progress: 30 });
+      const pullResp = await client.pullSync({ since, limit: 200, vaultId: localMeta.vaultId });
+      const remoteItems = pullResp.items || [];
+      for (const remote of remoteItems) {
+        pulledCount += 1;
+        const localRaw = await getRecord("items", remote.id);
+        if (localRaw && localRaw.dirty) {
+          const result = await resolveConflictRecord(localRaw, remote);
+          if (result.createdCopy) conflictCount += 1;
+        } else {
+          const db = await openDatabase();
+          const tx = db.transaction(["items", "attachments", "tombstones"], "readwrite");
+          if (remote.isDeleted) {
+            tx.objectStore("items").delete(remote.id);
+            tx.objectStore("tombstones").delete(remote.id);
+            const index = tx.objectStore("attachments").index("itemId");
+            const existingAtts = await requestResult(index.getAll(remote.id));
+            for (const att of existingAtts) tx.objectStore("attachments").delete(att.id);
+          } else {
+            tx.objectStore("items").put({
+              id: remote.id,
+              version: 1,
+              rev: Number(remote.rev),
+              dirty: false,
+              clientUpdatedAt: Number(remote.clientUpdatedAt || remote.updatedAt || Date.now()),
+              attachmentIds: Array.isArray(remote.attachmentIds) ? remote.attachmentIds : [],
+              iv: SyncCore.base64ToBytes(remote.iv),
+              ciphertext: SyncCore.toArrayBuffer(SyncCore.base64ToBytes(remote.ciphertext))
+            });
+          }
+          await transactionDone(tx);
+        }
+      }
+      since = Number(pullResp.nextSince ?? since);
+      hasMore = Boolean(pullResp.hasMore);
+    }
+
+    // 3. 优先上传尚未同步到云端的加密附件（确保另一端绝不拉到悬空附件引用）
+    const allAttachments = await getAllRecords("attachments");
+    const pendingAttachments = allAttachments.filter((att) => att.syncStatus !== "synced");
+    for (let index = 0; index < pendingAttachments.length; index += 1) {
+      const att = pendingAttachments[index];
+      const basePct = 40 + Math.round((index / Math.max(1, pendingAttachments.length)) * 35);
+      updateSyncUi({
+        message: `正在上传加密附件 (${index + 1}/${pendingAttachments.length})…`,
+        progress: basePct
+      });
+      const head = await client.headAttachment(att.id);
+      if (!head.exists) {
+        const framed = SyncCore.packEncryptedAttachment(att.iv, att.ciphertext);
+        await client.uploadAttachment(att.id, att.itemId, att.contentType, framed, (loaded, total) => {
+          const subPct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+          updateSyncUi({
+            message: `上传附件 ${index + 1}/${pendingAttachments.length} · ${subPct}%`,
+            progress: basePct + Math.round((subPct / 100) * (35 / Math.max(1, pendingAttachments.length)))
+          });
+        });
+      }
+      const db = await openDatabase();
+      const tx = db.transaction("attachments", "readwrite");
+      tx.objectStore("attachments").put({ ...att, syncStatus: "synced" });
+      await transactionDone(tx);
+    }
+
+    // 4. 推送本地未同步变更与永久删除墓碑（如有冲突自动生成副本并补推一轮）
+    let latestRev = since;
+    for (let round = 0; round < 2; round += 1) {
+      const [allItemRecs, tombstones] = await Promise.all([
+        getAllRecords("items"),
+        getAllRecords("tombstones")
+      ]);
+      const dirtyItems = allItemRecs.filter((rec) => rec.dirty);
+      const changes = [
+        ...dirtyItems.map((rec) => ({
+          id: rec.id,
+          baseRev: Number(rec.rev || 0),
+          clientUpdatedAt: Number(rec.clientUpdatedAt || Date.now()),
+          isDeleted: false,
+          iv: SyncCore.bytesToBase64(rec.iv),
+          ciphertext: SyncCore.bytesToBase64(rec.ciphertext),
+          attachmentIds: Array.isArray(rec.attachmentIds) ? rec.attachmentIds : []
+        })),
+        ...tombstones.map((tomb) => ({
+          id: tomb.id,
+          baseRev: Number(tomb.baseRev || 0),
+          clientUpdatedAt: Number(tomb.deletedAt || Date.now()),
+          isDeleted: true,
+          iv: null,
+          ciphertext: null,
+          attachmentIds: []
+        }))
+      ];
+
+      if (!changes.length) break;
+      let hadConflictsThisRound = false;
+
+      for (let offset = 0; offset < changes.length; offset += 50) {
+        const batch = changes.slice(offset, offset + 50);
+        updateSyncUi({ message: `正在推送加密更改 (${Math.min(offset + batch.length, changes.length)}/${changes.length})…`, progress: 82 });
+        const pushResp = await client.pushSync({
+          vaultId: localMeta.vaultId,
+          keyVersion: Number(localMeta.keyVersion || 1),
+          changes: batch
+        });
+        latestRev = Math.max(latestRev, Number(pushResp.currentRev || 0));
+
+        if (pushResp.accepted?.length) {
+          pushedCount += pushResp.accepted.length;
+          const db = await openDatabase();
+          const tx = db.transaction(["items", "tombstones"], "readwrite");
+          for (const acc of pushResp.accepted) {
+            const existing = dirtyItems.find((rec) => rec.id === acc.id);
+            if (existing) {
+              tx.objectStore("items").put({ ...existing, rev: Number(acc.rev), dirty: false });
+            } else {
+              tx.objectStore("tombstones").delete(acc.id);
+            }
+          }
+          await transactionDone(tx);
+        }
+
+        if (pushResp.conflicts?.length) {
+          hadConflictsThisRound = true;
+          for (const conflict of pushResp.conflicts) {
+            const localRec = await getRecord("items", conflict.id);
+            if (localRec) {
+              const res = await resolveConflictRecord(localRec, conflict.serverRecord);
+              if (res.createdCopy) conflictCount += 1;
+            } else {
+              const db = await openDatabase();
+              const tx = db.transaction("tombstones", "readwrite");
+              tx.objectStore("tombstones").delete(conflict.id);
+              await transactionDone(tx);
+            }
+          }
+        }
+      }
+      if (!hadConflictsThisRound) break;
+    }
+
+    // 5. 写入游标并刷新视图与统计
+    state.lastSyncAt = Date.now();
+    await saveSyncCursor({
+      vaultId: localMeta.vaultId,
+      lastRev: latestRev,
+      lastSyncAt: state.lastSyncAt
+    });
+    try {
+      state.cloudStats = await client.getStats();
+    } catch {
+      // 统计查询失败不影响主同步成功
+    }
+
+    await loadItems();
+    renderAll();
+    updateStorageEstimate();
+    if (dom.settingsDialog.open) await refreshCacheCleanupUi();
+
+    if (conflictCount > 0) {
+      toast(`同步完成，检测到 ${conflictCount} 处冲突并已保留为“[同步冲突副本]”。`);
+    } else if (!silent) {
+      toast(
+        pulledCount || pushedCount
+          ? `同步完成：拉取 ${pulledCount} 条，推送 ${pushedCount} 条。`
+          : "已是最新状态。"
+      );
+    }
+  } catch (error) {
+    state.syncError = friendlyError(error);
+    if (!silent) toast(`同步失败：${state.syncError}`, "error");
+  } finally {
+    state.syncing = false;
+    updateSyncUi();
+  }
+}
+
+/* ================= 云同步弹窗配置与新设备接入 ================= */
+
+function openCloudDialog(mode = "settings") {
+  state.cloudDialogMode = mode;
+  setFormError(dom.cloudConfigError);
+  dom.cloudUrlInput.value = state.syncConfig.url || "";
+  dom.cloudTokenInput.value = state.syncConfig.token || "";
+  dom.cloudAutoSyncInput.checked = state.syncConfig.autoSync !== false;
+
+  const isLockFlow = mode === "setup" || mode === "lock";
+  dom.cloudDialogKicker.textContent = isLockFlow ? "跨端接入" : "跨端同步";
+  dom.cloudDialogTitle.textContent = isLockFlow ? "连接云端已有密匣" : "配置云同步";
+  dom.cloudDialogDesc.textContent = isLockFlow
+    ? "输入同步服务地址与 Sync Token，拉取云端密匣后使用你的主密码即可在当前设备解锁。"
+    : "输入你部署的 Cloudflare Workers 同步服务地址与个人 Sync Token，数据均在本机加密后再上传。";
+  dom.disconnectCloudBtn.hidden = isLockFlow || !isCloudConfigured();
+  dom.cloudSubmitBtn.querySelector("span").textContent = isLockFlow ? "连接并拉取" : "保存并同步";
+
+  if (dom.settingsDialog.open) dom.settingsDialog.close();
+  dom.cloudDialog.showModal();
+  setTimeout(() => dom.cloudUrlInput.focus(), 60);
+}
+
+async function handleCloudConfigSubmit(event) {
+  event.preventDefault();
+  setFormError(dom.cloudConfigError);
+  const rawUrl = dom.cloudUrlInput.value.trim();
+  const token = dom.cloudTokenInput.value.trim();
+  const autoSync = dom.cloudAutoSyncInput.checked;
+
+  if (!rawUrl || !token) {
+    setFormError(dom.cloudConfigError, "请完整填写同步服务地址和个人同步密钥。");
+    return;
+  }
+
+  dom.cloudSubmitBtn.disabled = true;
+  showBusy("正在测试云同步连接…", "验证同步服务与密钥");
+  try {
+    const client = SyncCore.createSyncClient({ baseUrl: rawUrl, token });
+    await client.health();
+    const cloudMetaResp = await client.getMeta();
+
+    const isLockFlow = state.cloudDialogMode === "setup" || state.cloudDialogMode === "lock";
+    if (isLockFlow) {
+      if (!cloudMetaResp.exists) {
+        throw new VaultError("该同步服务目前是空的。请先在原有设备上配置云同步并上传数据，或先在本机建立新密匣。", "CLOUD_EMPTY");
+      }
+      const existingLocal = await getMeta();
+      if (existingLocal && existingLocal.vaultId !== cloudMetaResp.vaultId) {
+        hideBusy();
+        const confirmed = window.confirm(
+          "本机已有另一个密匣。连接云端密匣将替换本机当前密匣数据，继续吗？"
+        );
+        if (!confirmed) return;
+        showBusy("正在载入云端密匣…", "准备使用主密码解锁");
+      }
+      const cloudMeta = SyncCore.deserializeMetaFromCloud(cloudMetaResp);
+      const db = await openDatabase();
+      const tx = db.transaction(["meta", "items", "attachments", "sync_meta", "tombstones"], "readwrite");
+      tx.objectStore("meta").clear();
+      tx.objectStore("items").clear();
+      tx.objectStore("attachments").clear();
+      tx.objectStore("tombstones").clear();
+      tx.objectStore("meta").put(cloudMeta);
+      tx.objectStore("sync_meta").put({
+        id: SYNC_CURSOR_ID,
+        vaultId: cloudMeta.vaultId,
+        lastRev: 0,
+        lastSyncAt: 0
+      });
+      await transactionDone(tx);
+
+      state.syncConfig = { url: client.baseUrl, token, autoSync };
+      saveSyncConfig();
+      dom.cloudDialog.close();
+      await showLockScreen(true);
+      toast("已连接云端密匣，请输入主密码解锁并自动拉取内容。");
+      return;
+    }
+
+    // 已解锁状态下配置/更新同步参数
+    state.syncConfig = { url: client.baseUrl, token, autoSync };
+    saveSyncConfig();
+    dom.cloudDialog.close();
+    updateSyncUi();
+    hideBusy();
+    await runCloudSync({ silent: false, interactive: true });
+    return;
+  } catch (error) {
+    setFormError(dom.cloudConfigError, friendlyError(error));
+  } finally {
+    dom.cloudSubmitBtn.disabled = false;
+    hideBusy();
+  }
+}
+
+function handleDisconnectCloud() {
+  const confirmed = window.confirm("断开云同步只会清除本机保存的同步地址与密钥，不会删除本机或云端的数据。继续吗？");
+  if (!confirmed) return;
+  clearSyncConfig();
+  dom.cloudDialog.close();
+  updateSyncUi();
+  updateLockModePill();
+  toast("已断开本机云同步。");
+}
+
+/* ================= 清理已同步附件本机缓存 ================= */
+
+async function refreshCacheCleanupUi() {
+  if (!isCloudConfigured()) {
+    dom.cacheCleanupSection.hidden = true;
+    return;
+  }
+  const attachments = await getAllRecords("attachments");
+  const synced = attachments.filter((att) => att.syncStatus === "synced");
+  const totalBytes = synced.reduce((sum, att) => sum + Number(att.ciphertext?.byteLength || att.size || 0), 0);
+  dom.cacheCleanupSection.hidden = synced.length === 0;
+  dom.cacheCleanupSummary.textContent = `当前本机缓存了 ${synced.length} 个已同步附件（约 ${formatBytes(totalBytes)}）。清理后不影响云端数据，需要时可重新按需下载。`;
+}
+
+async function clearSyncedAttachmentCache() {
+  const attachments = await getAllRecords("attachments");
+  const synced = attachments.filter((att) => att.syncStatus === "synced");
+  if (!synced.length) {
+    toast("没有可清理的已同步附件缓存。");
+    return;
+  }
+  const confirmed = window.confirm(
+    `将清理本机 ${synced.length} 个已同步到云端的附件缓存（尚未上传的附件不会被删除）。\n\n清理后可释放设备空间，需要时点击附件即可从云端重新下载。继续吗？`
+  );
+  if (!confirmed) return;
+  showBusy("正在清理本机缓存…", "仅移除已同步到云端的副本");
+  try {
+    const db = await openDatabase();
+    const tx = db.transaction("attachments", "readwrite");
+    for (const att of synced) {
+      tx.objectStore("attachments").delete(att.id);
+      state.localAttachmentIds.delete(att.id);
+    }
+    await transactionDone(tx);
+    clearAttachmentMemoryCache();
+    revokeObjectUrls();
+    await refreshCacheCleanupUi();
+    await updateStorageEstimate();
+    renderAll();
+    toast(`已清理 ${synced.length} 个已同步附件缓存。`);
+  } catch (error) {
+    toast(`清理失败：${friendlyError(error)}`, "error");
+  } finally {
+    hideBusy();
+  }
+}
+
+/* ================= 离线加密备份（兼容 v1 / v2） ================= */
+
 async function exportBackup() {
   if (!state.key || !state.meta) return;
   showBusy("正在整理加密备份…", "备份内容保持加密，不会生成明文");
   try {
     const items = await getAllRecords("items");
     const attachments = await getAllRecords("attachments");
+    const isV2 = state.meta.version === SyncCore.VAULT_VERSION_V2 && state.meta.wrappedDek;
     const backup = {
       format: "MIXIA_ENCRYPTED_BACKUP",
-      version: 1,
+      version: isV2 ? 2 : 1,
       exportedAt: new Date().toISOString(),
-      meta: {
-        id: META_ID,
-        version: state.meta.version || 1,
-        salt: bytesToBase64(state.meta.salt),
-        iterations: state.meta.iterations || PBKDF2_ITERATIONS,
-        createdAt: state.meta.createdAt,
-        verifier: {
-          iv: bytesToBase64(state.meta.verifier.iv),
-          ciphertext: bytesToBase64(state.meta.verifier.ciphertext)
-        }
-      },
+      meta: isV2
+        ? SyncCore.serializeMetaForCloud(state.meta).meta
+        : {
+            id: META_ID,
+            version: state.meta.version || 1,
+            salt: SyncCore.bytesToBase64(state.meta.salt),
+            iterations: state.meta.iterations || PBKDF2_ITERATIONS,
+            createdAt: state.meta.createdAt,
+            verifier: {
+              iv: SyncCore.bytesToBase64(state.meta.verifier.iv),
+              ciphertext: SyncCore.bytesToBase64(state.meta.verifier.ciphertext)
+            }
+          },
       items: items.map((record) => ({
         id: record.id,
         version: record.version || 1,
-        iv: bytesToBase64(record.iv),
-        ciphertext: bytesToBase64(record.ciphertext)
+        iv: SyncCore.bytesToBase64(record.iv),
+        ciphertext: SyncCore.bytesToBase64(record.ciphertext)
       })),
       attachments: attachments.map((record) => ({
         id: record.id,
         itemId: record.itemId,
         version: record.version || 1,
         contentType: record.contentType || "application/octet-stream",
-        iv: bytesToBase64(record.iv),
-        ciphertext: bytesToBase64(record.ciphertext)
+        size: record.size || 0,
+        iv: SyncCore.bytesToBase64(record.iv),
+        ciphertext: SyncCore.bytesToBase64(record.ciphertext)
       }))
     };
     const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
@@ -1444,7 +2295,7 @@ async function exportBackup() {
     const result = await saveBlob(blob, `密匣加密备份-${date}.mixia`, [
       { name: "密匣加密备份", extensions: ["mixia"] }
     ]);
-    if (!result?.canceled) toast(`已导出 ${items.length} 条加密记录。`);
+    if (!result?.canceled) toast(`已导出 ${items.length} 条加密记录（包含本机已缓存的 ${attachments.length} 个附件）。`);
   } catch (error) {
     toast(`导出失败：${friendlyError(error)}`, "error");
   } finally {
@@ -1459,47 +2310,65 @@ function parseBackup(text) {
   } catch {
     throw new VaultError("这不是有效的密匣备份文件。", "INVALID_BACKUP");
   }
-  if (data?.format !== "MIXIA_ENCRYPTED_BACKUP" || data.version !== 1) {
+  if (data?.format !== "MIXIA_ENCRYPTED_BACKUP" || ![1, 2].includes(data.version)) {
     throw new VaultError("备份格式或版本不受支持。", "INVALID_BACKUP");
   }
   if (!data.meta?.salt || !data.meta?.verifier || !Array.isArray(data.items) || !Array.isArray(data.attachments)) {
     throw new VaultError("备份内容不完整。", "INVALID_BACKUP");
   }
-  const toBuffer = (value) => base64ToBytes(value).buffer;
-  const meta = {
-    id: META_ID,
-    version: data.meta.version || 1,
-    salt: base64ToBytes(data.meta.salt),
-    iterations: Number(data.meta.iterations) || PBKDF2_ITERATIONS,
-    createdAt: Number(data.meta.createdAt) || Date.now(),
-    verifier: {
-      iv: base64ToBytes(data.meta.verifier.iv),
-      ciphertext: toBuffer(data.meta.verifier.ciphertext)
+
+  let meta;
+  if (data.version === 2 || data.meta.version === 2) {
+    meta = SyncCore.deserializeMetaFromCloud({
+      vaultId: data.meta.vaultId || crypto.randomUUID(),
+      keyVersion: data.meta.keyVersion || 1,
+      meta: data.meta
+    });
+  } else {
+    const iterations = Number(data.meta.iterations) || PBKDF2_ITERATIONS;
+    if (iterations < 100000 || iterations > 2000000) {
+      throw new VaultError("备份的密钥参数异常。", "INVALID_BACKUP");
     }
-  };
-  if (meta.iterations < 100000 || meta.iterations > 2000000) {
-    throw new VaultError("备份的密钥参数异常。", "INVALID_BACKUP");
+    meta = {
+      id: META_ID,
+      version: 1,
+      salt: SyncCore.base64ToBytes(data.meta.salt),
+      iterations,
+      createdAt: Number(data.meta.createdAt) || Date.now(),
+      verifier: {
+        iv: SyncCore.base64ToBytes(data.meta.verifier.iv),
+        ciphertext: SyncCore.toArrayBuffer(SyncCore.base64ToBytes(data.meta.verifier.ciphertext))
+      }
+    };
   }
+
   const items = data.items.map((record) => {
     if (!record?.id || !record.iv || !record.ciphertext) throw new VaultError("备份记录损坏。", "INVALID_BACKUP");
     return {
       id: String(record.id),
       version: Number(record.version) || 1,
-      iv: base64ToBytes(record.iv),
-      ciphertext: toBuffer(record.ciphertext)
+      rev: 0,
+      dirty: true,
+      clientUpdatedAt: Date.now(),
+      attachmentIds: [],
+      iv: SyncCore.base64ToBytes(record.iv),
+      ciphertext: SyncCore.toArrayBuffer(SyncCore.base64ToBytes(record.ciphertext))
     };
   });
   const attachments = data.attachments.map((record) => {
     if (!record?.id || !record.itemId || !record.iv || !record.ciphertext) {
       throw new VaultError("备份附件损坏。", "INVALID_BACKUP");
     }
+    const cipherBuf = SyncCore.toArrayBuffer(SyncCore.base64ToBytes(record.ciphertext));
     return {
       id: String(record.id),
       itemId: String(record.itemId),
       version: Number(record.version) || 1,
       contentType: String(record.contentType || "application/octet-stream"),
-      iv: base64ToBytes(record.iv),
-      ciphertext: toBuffer(record.ciphertext)
+      size: Number(record.size || cipherBuf.byteLength),
+      syncStatus: "pending_upload",
+      iv: SyncCore.base64ToBytes(record.iv),
+      ciphertext: cipherBuf
     };
   });
   return { meta, items, attachments };
@@ -1519,18 +2388,22 @@ async function importBackupFile(file) {
     if (!confirmed) return;
     showBusy("正在恢复加密备份…", "请保持此页面开启");
     const db = await openDatabase();
-    const transaction = db.transaction(["meta", "items", "attachments"], "readwrite");
+    const transaction = db.transaction(["meta", "items", "attachments", "sync_meta", "tombstones"], "readwrite");
     transaction.objectStore("meta").clear();
     transaction.objectStore("items").clear();
     transaction.objectStore("attachments").clear();
+    transaction.objectStore("tombstones").clear();
     transaction.objectStore("meta").put(backup.meta);
+    transaction.objectStore("sync_meta").put({
+      id: SYNC_CURSOR_ID,
+      vaultId: backup.meta.vaultId || "",
+      lastRev: 0,
+      lastSyncAt: 0
+    });
     for (const record of backup.items) transaction.objectStore("items").put(record);
     for (const record of backup.attachments) transaction.objectStore("attachments").put(record);
     await transactionDone(transaction);
     await showLockScreen(true);
-    state.meta = null;
-    dom.setupPanel.hidden = true;
-    dom.unlockPanel.hidden = false;
     toast("备份已恢复。请使用该备份原本的主密码解锁。");
   } catch (error) {
     toast(`恢复失败：${friendlyError(error)}`, "error");
@@ -1539,6 +2412,8 @@ async function importBackupFile(file) {
     dom.backupFileInput.value = "";
   }
 }
+
+/* ================= 更改主密码（v2 极速换包装，无需重传附件） ================= */
 
 async function changeMasterPassword(event) {
   event.preventDefault();
@@ -1562,62 +2437,48 @@ async function changeMasterPassword(event) {
 
   const submit = dom.passwordChangeForm.querySelector('[type="submit"]');
   submit.disabled = true;
-  showBusy("正在重新加密密匣…", "请保持页面开启");
+  showBusy("正在更新主密码…", "双层密钥模式下无需重新上传历史附件");
   try {
-    const oldKey = await verifyPassword(current, state.meta);
-    const itemRecords = await getAllRecords("items");
-    const attachmentRecords = await getAllRecords("attachments");
-    const plainItems = [];
-    const plainAttachments = [];
-    for (const record of itemRecords) plainItems.push(await decryptItemRecord(record, oldKey));
-    for (const record of attachmentRecords) {
-      const plaintext = await decryptBytes(
-        record.ciphertext,
-        new Uint8Array(record.iv),
-        oldKey,
-        `attachment:${record.id}`
-      );
-      plainAttachments.push({ record, plaintext });
+    // 严格校验当前密码
+    const verified = await SyncCore.unlockVaultAny(current, state.meta);
+    const dekRaw = verified.dekRaw || state.dekRaw;
+    if (!dekRaw) {
+      throw new VaultError("请先重新解锁以升级为双层密钥后再更改密码。", "NEED_UPGRADE");
     }
 
-    const salt = randomBytes(16);
-    const newKey = await deriveKey(next, salt);
-    const verifier = await encryptText(VERIFIER_TEXT, newKey, "verifier");
-    const newMeta = {
-      id: META_ID,
-      version: 1,
-      salt,
-      iterations: PBKDF2_ITERATIONS,
-      createdAt: state.meta.createdAt || Date.now(),
-      changedAt: Date.now(),
-      verifier
-    };
-    const newItemRecords = [];
-    for (const item of plainItems) newItemRecords.push(await encryptItemRecord(item, newKey));
-    const newAttachmentRecords = [];
-    for (const { record, plaintext } of plainAttachments) {
-      newAttachmentRecords.push(
-        await encryptAttachmentRecord(record.itemId, record.id, plaintext, record.contentType, newKey)
-      );
-    }
+    const oldKeyVersion = Number(state.meta.keyVersion || 1);
+    const newMeta = await SyncCore.rewrapVaultPassword(state.meta, dekRaw, next);
+    if (verified.dekRaw) verified.dekRaw.fill(0);
 
     const db = await openDatabase();
-    const transaction = db.transaction(["meta", "items", "attachments"], "readwrite");
+    const transaction = db.transaction("meta", "readwrite");
     transaction.objectStore("meta").put(newMeta);
-    for (const record of newItemRecords) transaction.objectStore("items").put(record);
-    for (const record of newAttachmentRecords) transaction.objectStore("attachments").put(record);
     await transactionDone(transaction);
     state.meta = newMeta;
-    state.key = newKey;
-    state.attachmentCache.clear();
-    revokeObjectUrls();
+
+    let cloudSynced = false;
+    if (isCloudConfigured()) {
+      try {
+        const client = getSyncClient();
+        await client.putMeta({
+          ...SyncCore.serializeMetaForCloud(newMeta),
+          expectedKeyVersion: oldKeyVersion
+        });
+        cloudSynced = true;
+      } catch {
+        // 离线时暂不阻塞，下次同步时自动推送新 keyVersion
+      }
+    }
+
     dom.passwordDialog.close();
     dom.passwordChangeForm.reset();
-    await loadItems();
-    renderAll();
-    toast("主密码已更改，全部内容均已重新加密。");
+    toast(
+      cloudSynced
+        ? "主密码已更新并同步至云端，其他设备下次同步将使用新密码。"
+        : "主密码已更新（无需重传历史附件）。"
+    );
   } catch (error) {
-    const message = error?.name === "OperationError" ? "当前密码不正确。" : friendlyError(error);
+    const message = error?.code === "WRONG_PASSWORD" || error?.name === "OperationError" ? "当前密码不正确。" : friendlyError(error);
     setFormError(dom.passwordChangeError, message);
   } finally {
     submit.disabled = false;
@@ -1627,24 +2488,30 @@ async function changeMasterPassword(event) {
 
 async function resetVault() {
   if (!state.key) return;
-  const first = window.confirm("这会永久删除本机上的全部备忘录、附件和加密设置，且无法撤销。\n\n继续吗？");
+  const note = isCloudConfigured()
+    ? "\n\n注意：这只会清空本机数据并断开本机云同步，云端数据会保留以便你日后恢复。"
+    : "";
+  const first = window.confirm(`这会永久删除本机上的全部备忘录、附件和加密设置，且无法撤销。${note}\n\n继续吗？`);
   if (!first) return;
-  const phrase = window.prompt("请输入“清空密匣”以确认永久删除：");
+  const phrase = window.prompt("请输入“清空密匣”以确认永久删除本机数据：");
   if (phrase !== "清空密匣") {
     if (phrase !== null) toast("确认文字不匹配，已取消。", "error");
     return;
   }
-  showBusy("正在清空密匣…", "永久删除本机加密数据");
+  showBusy("正在清空本机密匣…", "删除本机加密数据");
   try {
     const db = await openDatabase();
-    const transaction = db.transaction(["meta", "items", "attachments"], "readwrite");
+    const transaction = db.transaction(["meta", "items", "attachments", "sync_meta", "tombstones"], "readwrite");
     transaction.objectStore("meta").clear();
     transaction.objectStore("items").clear();
     transaction.objectStore("attachments").clear();
+    transaction.objectStore("sync_meta").clear();
+    transaction.objectStore("tombstones").clear();
     await transactionDone(transaction);
+    clearSyncConfig();
     dom.settingsDialog.close();
     await showLockScreen();
-    toast("密匣已清空。");
+    toast("本机密匣已清空。");
   } catch (error) {
     toast(`清空失败：${friendlyError(error)}`, "error");
   } finally {
@@ -1652,11 +2519,15 @@ async function resetVault() {
   }
 }
 
-function openSettings() {
+async function openSettings() {
   if (!state.key) return;
   dom.autoLockSelect.value = String(state.autoLockMinutes);
+  updateSyncUi();
+  await refreshCacheCleanupUi();
   dom.settingsDialog.showModal();
 }
+
+/* ================= 事件绑定与启动 ================= */
 
 function setupEventListeners() {
   dom.setupPassword.addEventListener("input", () => {
@@ -1677,6 +2548,11 @@ function setupEventListeners() {
     });
   });
 
+  dom.connectCloudFromSetup.addEventListener("click", () => openCloudDialog("setup"));
+  dom.connectCloudFromLock.addEventListener("click", () => openCloudDialog("lock"));
+  dom.restoreFromSetupButton.addEventListener("click", () => dom.backupFileInput.click());
+  dom.restoreFromLockButton.addEventListener("click", () => dom.backupFileInput.click());
+
   $("#newItemSidebar").addEventListener("click", () => openEditor());
   $("#newItemHeader").addEventListener("click", () => openEditor());
   dom.emptyCreate.addEventListener("click", () => openEditor());
@@ -1684,6 +2560,17 @@ function setupEventListeners() {
   $("#openSettings").addEventListener("click", openSettings);
   $("#mobileMenu").addEventListener("click", openSidebar);
   dom.sidebarScrim.addEventListener("click", closeSidebar);
+
+  dom.syncNowBtn.addEventListener("click", () => runCloudSync({ silent: false, interactive: true }));
+  dom.headerSyncBtn.addEventListener("click", () => runCloudSync({ silent: false, interactive: true }));
+  dom.openSyncConfig.addEventListener("click", () => openCloudDialog("settings"));
+  dom.settingsSyncNow.addEventListener("click", () => {
+    dom.settingsDialog.close();
+    runCloudSync({ silent: false, interactive: true });
+  });
+  dom.clearSyncedCache.addEventListener("click", clearSyncedAttachmentCache);
+  dom.cloudConfigForm.addEventListener("submit", handleCloudConfigSubmit);
+  dom.disconnectCloudBtn.addEventListener("click", handleDisconnectCloud);
 
   $$(".nav-item[data-view]").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.view));
@@ -1767,6 +2654,7 @@ function setupEventListeners() {
     openEditor(id);
   });
   dom.detailPin.addEventListener("click", togglePinned);
+  dom.detailRestore.addEventListener("click", restoreDetailItem);
   dom.detailTrash.addEventListener("click", trashOrDeleteDetail);
   dom.detailDialog.addEventListener("click", (event) => {
     if (event.target === dom.detailDialog) dom.detailDialog.close();
@@ -1785,7 +2673,6 @@ function setupEventListeners() {
   });
   $("#exportBackup").addEventListener("click", exportBackup);
   $("#importBackup").addEventListener("click", () => dom.backupFileInput.click());
-  dom.restoreFromLockButton.addEventListener("click", () => dom.backupFileInput.click());
   dom.backupFileInput.addEventListener("change", () => importBackupFile(dom.backupFileInput.files?.[0]));
   $("#changePassword").addEventListener("click", () => {
     setFormError(dom.passwordChangeError);
@@ -1806,7 +2693,16 @@ function setupEventListeners() {
         lockVault({ silent: true });
       } else {
         resetIdleTimer();
+        if (isCloudConfigured() && state.syncConfig.autoSync && Date.now() - state.lastSyncAt > 60_000) {
+          runCloudSync({ silent: true }).catch(() => {});
+        }
       }
+    }
+  });
+
+  window.addEventListener("online", () => {
+    if (state.key && isCloudConfigured() && state.syncConfig.autoSync) {
+      runCloudSync({ silent: true }).catch(() => {});
     }
   });
 
@@ -1835,45 +2731,52 @@ function setupEventListeners() {
   });
 
   window.addEventListener("beforeunload", (event) => {
-    if (state.key) state.key = null;
+    if (state.key) {
+      state.key = null;
+      zeroOutDek();
+    }
     if (state.editorDirty) {
       event.preventDefault();
       event.returnValue = "";
     }
   });
 
-  let mainDragDepth = 0;
   $("#itemArea").addEventListener("dragenter", (event) => {
     if (!state.key || $("dialog[open]")) return;
     if (!event.dataTransfer?.types.includes("Files")) return;
-    mainDragDepth += 1;
     event.preventDefault();
   });
   $("#itemArea").addEventListener("dragover", (event) => {
     if (!state.key || $("dialog[open]")) return;
     if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
   });
-  $("#itemArea").addEventListener("dragleave", () => {
-    mainDragDepth = Math.max(0, mainDragDepth - 1);
-  });
   $("#itemArea").addEventListener("drop", (event) => {
     if (!state.key || $("dialog[open]")) return;
     const files = Array.from(event.dataTransfer?.files || []);
     if (!files.length) return;
     event.preventDefault();
-    mainDragDepth = 0;
     openEditor(null, files);
+  });
+}
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  if (!["https:", "http:"].includes(window.location.protocol)) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
   });
 }
 
 async function bootstrap() {
   loadSettings();
+  loadSyncConfig();
   setupEventListeners();
+  registerServiceWorker();
   if (!window.crypto?.subtle || !window.indexedDB) {
     dom.setupPanel.hidden = true;
     dom.unlockPanel.hidden = true;
     dom.lockView.querySelector(".lock-layout").prepend(
-      createElement("div", "form-error", "当前浏览器不支持本地加密存储，请使用最新版 Edge、Chrome 或 Firefox。")
+      createElement("div", "form-error", "当前浏览器不支持本地加密存储，请使用最新版 Edge、Chrome 或 Safari。")
     );
     return;
   }

@@ -13,6 +13,8 @@ dist/
 *.mixia
 .env
 .env.*
+.dev.vars
+.wrangler/
 
 # 日志与系统临时文件
 *.log

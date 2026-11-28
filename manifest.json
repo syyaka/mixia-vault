@@ -1,0 +1,27 @@
+{
+  "id": "./",
+  "name": "密匣 · 端到端加密备忘录与文件仓库",
+  "short_name": "密匣",
+  "description": "个人跨端同步的端到端加密备忘录与日常文件仓库",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f3eee5",
+  "theme_color": "#f5f0e7",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./build/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./build/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

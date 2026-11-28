@@ -9,11 +9,23 @@ const APP_ID = "com.local.mixia.vault";
 const SCHEME = "mixia";
 const HOST = "app";
 const ROOT = __dirname;
-const ALLOWED_FILES = new Set(["index.html", "styles.css", "app.js"]);
+const ALLOWED_FILES = new Set([
+  "index.html",
+  "styles.css",
+  "sync-core.js",
+  "app.js",
+  "manifest.json",
+  "sw.js",
+  "build/icon.png",
+  "build/icon.svg"
+]);
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8"
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml"
 };
 
 app.setName(APP_NAME);
