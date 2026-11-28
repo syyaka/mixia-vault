@@ -2732,6 +2732,11 @@ dialog::backdrop {
   background: rgba(246, 232, 229, 0.55);
 }
 
+.sync-card.paused {
+  border-color: #bd9457;
+  background: #fbefd9;
+}
+
 .sync-heading {
   display: flex;
   gap: 6px;
@@ -2775,6 +2780,15 @@ dialog::backdrop {
   font-size: 8.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.sync-card.paused .sync-heading > svg,
+.sync-card.paused p {
+  color: #6b471b;
+}
+
+.sync-card.paused p {
+  font-size: 11px;
 }
 
 .sync-progress-track {

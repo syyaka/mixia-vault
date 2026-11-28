@@ -17,6 +17,9 @@ const ALLOWED_FILES = new Set([
   "app.js",
   "manifest.json",
   "sw.js",
+  "icons/apple-touch-icon.png",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
   "build/icon.png",
   "build/icon.svg"
 ]);

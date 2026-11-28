@@ -10,6 +10,8 @@
   // 加密附件二进制封装魔数 "MXA1" (4 字节) + IV (12 字节) + 密文
   const ATTACHMENT_MAGIC = new Uint8Array([0x4d, 0x58, 0x41, 0x31]);
   const ATTACHMENT_HEADER_BYTES = 16;
+  const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+  const DEFAULT_STALL_TIMEOUT_MS = 20000;
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -356,10 +358,75 @@
     return new SyncError(message, code, status, payload?.error || null);
   }
 
+  function isRetryableNetworkError(error) {
+    return error?.code === "TIMEOUT" || error?.code === "NETWORK_ERROR" ||
+      error?.name === "AbortError" || error?.name === "TypeError";
+  }
+
+  function createAutoSyncCircuitBreaker() {
+    let reason = "";
+
+    function reset() {
+      reason = "";
+    }
+
+    return {
+      isPaused: () => Boolean(reason),
+      getReason: () => reason,
+      getMessage: () => reason
+        ? `已暂停自动同步（${reason === "timeout" ? "网络超时" : "网络异常"}），请手动点击重试。`
+        : "",
+      canAutoSync: () => !reason,
+      onSyncFailure(error, { manual = false } = {}) {
+        if (!manual && isRetryableNetworkError(error)) {
+          reason = error.code === "TIMEOUT" ? "timeout" : "network";
+        }
+      },
+      onSyncSuccess({ manual = false } = {}) {
+        if (manual === true) reset();
+      },
+      reset
+    };
+  }
+
+  async function withFetchTimeout(timeoutMs, timeoutMessage, networkMessage, operation) {
+    const controller = new AbortController();
+    let timer;
+    let rejectTimeout;
+    const timeout = new Promise((_, reject) => {
+      rejectTimeout = reject;
+    });
+
+    function resetTimer() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        rejectTimeout(new SyncError(timeoutMessage, "TIMEOUT"));
+        controller.abort();
+      }, timeoutMs);
+    }
+
+    resetTimer();
+    try {
+      return await Promise.race([timeout, operation(controller.signal, resetTimer)]);
+    } catch (error) {
+      if (error instanceof SyncError) throw error;
+      throw new SyncError(networkMessage, "NETWORK_ERROR");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * 创建云同步 HTTP 客户端（兼容浏览器与 Node.js 测试环境）
    */
-  function createSyncClient({ baseUrl, token, fetchImpl = null, xhrImpl = null }) {
+  function createSyncClient({
+    baseUrl,
+    token,
+    fetchImpl = null,
+    xhrImpl = null,
+    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    stallTimeoutMs = DEFAULT_STALL_TIMEOUT_MS
+  }) {
     const normalizedBase = normalizeBaseUrl(baseUrl);
     const authToken = String(token || "").trim();
     const doFetch = fetchImpl || globalScope.fetch?.bind(globalScope);
@@ -373,6 +440,12 @@
       return headers;
     }
 
+    function withRequestTimeout(networkMessage, operation) {
+      return withFetchTimeout(
+        requestTimeoutMs, "同步请求超时，请检查网络连接。", networkMessage, operation
+      );
+    }
+
     async function requestJson(path, { method = "GET", body = undefined, requireAuth = true } = {}) {
       const headers = requireAuth ? authHeaders() : {};
       let payloadBody;
@@ -380,22 +453,18 @@
         headers["Content-Type"] = "application/json; charset=utf-8";
         payloadBody = JSON.stringify(body);
       }
-      let response;
-      try {
-        response = await doFetch(`${normalizedBase}${path}`, {
+      return withRequestTimeout("无法连接到同步服务，请检查网络连接。", async (signal) => {
+        const response = await doFetch(`${normalizedBase}${path}`, {
           method,
           headers,
           body: payloadBody,
-          cache: "no-store"
+          cache: "no-store",
+          signal
         });
-      } catch (error) {
-        throw new SyncError(`无法连接到同步服务：${error?.message || "网络异常"}`, "NETWORK_ERROR");
-      }
-      const data = await parseJsonSafe(response);
-      if (!response.ok) {
-        throw buildHttpError(response.status, data);
-      }
-      return data;
+        const data = await parseJsonSafe(response);
+        if (!response.ok) throw buildHttpError(response.status, data);
+        return data;
+      });
     }
 
     async function health() {
@@ -431,24 +500,19 @@
     }
 
     async function headAttachment(attachmentId) {
-      let response;
-      try {
-        response = await doFetch(`${normalizedBase}/api/attachments/${encodeURIComponent(attachmentId)}`, {
+      return withRequestTimeout("检查云端附件失败，请检查网络连接。", async (signal) => {
+        const response = await doFetch(`${normalizedBase}/api/attachments/${encodeURIComponent(attachmentId)}`, {
           method: "HEAD",
           headers: authHeaders(),
-          cache: "no-store"
+          cache: "no-store",
+          signal
         });
-      } catch (error) {
-        throw new SyncError(`检查云端附件失败：${error?.message || "网络异常"}`, "NETWORK_ERROR");
-      }
-      if (response.status === 404) return { exists: false, size: 0 };
-      if (!response.ok) {
-        throw buildHttpError(response.status, null, `检查云端附件失败（HTTP ${response.status}）。`);
-      }
-      return {
-        exists: true,
-        size: Number(response.headers.get("content-length") || 0)
-      };
+        if (response.status === 404) return { exists: false, size: 0 };
+        if (!response.ok) {
+          throw buildHttpError(response.status, null, `检查云端附件失败（HTTP ${response.status}）。`);
+        }
+        return { exists: true, size: Number(response.headers.get("content-length") || 0) };
+      });
     }
 
     /**
@@ -461,8 +525,11 @@
       }
       const url = `${normalizedBase}/api/attachments/${encodeURIComponent(attachmentId)}`;
       const XhrCtor = xhrImpl || (!fetchImpl && typeof globalScope.XMLHttpRequest === "function" ? globalScope.XMLHttpRequest : null);
+      const timeoutMessage = "附件上传长时间无进展，已自动中止。";
+      const networkMessage = "附件上传网络中断，请稍后重试。";
 
       if (XhrCtor) {
+        let timer;
         return new Promise((resolve, reject) => {
           const xhr = new XhrCtor();
           xhr.open("PUT", url, true);
@@ -470,13 +537,25 @@
           xhr.setRequestHeader("Content-Type", "application/octet-stream");
           xhr.setRequestHeader("X-Mixia-Item-Id", String(itemId));
           xhr.setRequestHeader("X-Mixia-Content-Type", String(contentType || "application/octet-stream"));
-          if (xhr.upload && typeof onProgress === "function") {
+          let lastLoaded = 0;
+          function resetTimer() {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              reject(new SyncError(timeoutMessage, "TIMEOUT"));
+              xhr.abort();
+            }, stallTimeoutMs);
+          }
+
+          if (xhr.upload) {
             xhr.upload.onprogress = (event) => {
+              if (event.loaded <= lastLoaded) return;
+              lastLoaded = event.loaded;
+              resetTimer();
               const total = event.lengthComputable ? event.total : payload.byteLength;
-              onProgress(event.loaded, total);
+              if (typeof onProgress === "function") onProgress(event.loaded, total);
             };
           }
-          xhr.onerror = () => reject(new SyncError("附件上传网络中断，请稍后重试。", "NETWORK_ERROR"));
+          xhr.onerror = () => reject(new SyncError(networkMessage, "NETWORK_ERROR"));
           xhr.onabort = () => reject(new SyncError("附件上传已取消。", "ABORTED"));
           xhr.onload = () => {
             let parsed = null;
@@ -492,14 +571,18 @@
               reject(buildHttpError(xhr.status, parsed, `附件上传失败（HTTP ${xhr.status}）。`));
             }
           };
-          xhr.send(new Blob([payload], { type: "application/octet-stream" }));
-        });
+          resetTimer();
+          try {
+            xhr.send(new Blob([payload], { type: "application/octet-stream" }));
+          } catch {
+            reject(new SyncError(networkMessage, "NETWORK_ERROR"));
+          }
+        }).finally(() => clearTimeout(timer));
       }
 
-      // Node.js / 自定义 fetchImpl 环境回退路径
-      let response;
-      try {
-        response = await doFetch(url, {
+      // Fetch 不提供上传字节进度，等待服务端响应期间使用停滞时限。
+      const data = await withFetchTimeout(stallTimeoutMs, timeoutMessage, networkMessage, async (signal) => {
+        const response = await doFetch(url, {
           method: "PUT",
           headers: authHeaders({
             "Content-Type": "application/octet-stream",
@@ -508,13 +591,13 @@
             "X-Mixia-Content-Type": String(contentType || "application/octet-stream")
           }),
           body: payload,
-          cache: "no-store"
+          cache: "no-store",
+          signal
         });
-      } catch (error) {
-        throw new SyncError(`附件上传失败：${error?.message || "网络异常"}`, "NETWORK_ERROR");
-      }
-      const data = await parseJsonSafe(response);
-      if (!response.ok) throw buildHttpError(response.status, data, `附件上传失败（HTTP ${response.status}）。`);
+        const result = await parseJsonSafe(response);
+        if (!response.ok) throw buildHttpError(response.status, result, `附件上传失败（HTTP ${response.status}）。`);
+        return result;
+      });
       if (typeof onProgress === "function") onProgress(payload.byteLength, payload.byteLength);
       return data;
     }
@@ -524,46 +607,61 @@
      */
     async function downloadAttachment(attachmentId, onProgress = null) {
       const url = `${normalizedBase}/api/attachments/${encodeURIComponent(attachmentId)}`;
-      let response;
-      try {
-        response = await doFetch(url, {
-          method: "GET",
-          headers: authHeaders(),
-          cache: "no-store"
-        });
-      } catch (error) {
-        throw new SyncError(`附件下载失败：${error?.message || "网络异常"}`, "NETWORK_ERROR");
-      }
-      if (!response.ok) {
-        const data = await parseJsonSafe(response);
-        throw buildHttpError(response.status, data, `附件下载失败（HTTP ${response.status}）。`);
-      }
+      return withFetchTimeout(
+        stallTimeoutMs,
+        "附件下载长时间无进展，已自动中止。",
+        "附件下载失败，请检查网络连接。",
+        async (signal, resetTimer) => {
+          const response = await doFetch(url, {
+            method: "GET",
+            headers: authHeaders(),
+            cache: "no-store",
+            signal
+          });
+          if (signal.aborted) throw signal.reason;
+          if (!response.ok) {
+            const data = await parseJsonSafe(response);
+            throw buildHttpError(response.status, data, `附件下载失败（HTTP ${response.status}）。`);
+          }
 
-      const total = Number(response.headers.get("content-length") || 0);
-      if (!response.body || typeof response.body.getReader !== "function") {
-        const buffer = new Uint8Array(await response.arrayBuffer());
-        if (typeof onProgress === "function") onProgress(buffer.byteLength, total || buffer.byteLength);
-        return buffer;
-      }
+          const total = Number(response.headers.get("content-length") || 0);
+          if (!response.body || typeof response.body.getReader !== "function") {
+            const buffer = new Uint8Array(await response.arrayBuffer());
+            if (signal.aborted) throw signal.reason;
+            if (typeof onProgress === "function") onProgress(buffer.byteLength, total || buffer.byteLength);
+            return buffer;
+          }
 
-      const reader = response.body.getReader();
-      const chunks = [];
-      let loaded = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-        chunks.push(chunk);
-        loaded += chunk.byteLength;
-        if (typeof onProgress === "function") onProgress(loaded, total || loaded);
-      }
-      const merged = new Uint8Array(loaded);
-      let offset = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      return merged;
+          const reader = response.body.getReader();
+          const cancelReader = () => reader.cancel().catch(() => {});
+          signal.addEventListener("abort", cancelReader, { once: true });
+          const chunks = [];
+          let loaded = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (signal.aborted) throw signal.reason;
+              if (done) break;
+              const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+              if (!chunk.byteLength) continue;
+              resetTimer();
+              chunks.push(chunk);
+              loaded += chunk.byteLength;
+              if (typeof onProgress === "function") onProgress(loaded, total || loaded);
+            }
+          } finally {
+            signal.removeEventListener("abort", cancelReader);
+            reader.releaseLock?.();
+          }
+          const merged = new Uint8Array(loaded);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return merged;
+        }
+      );
     }
 
     return {
@@ -604,6 +702,8 @@
     VAULT_VERSION_V2,
     MAX_SYNC_ATTACHMENT_BYTES,
     ATTACHMENT_HEADER_BYTES,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+    DEFAULT_STALL_TIMEOUT_MS,
     SyncError,
     randomBytes,
     bytesToBase64,
@@ -624,6 +724,8 @@
     packEncryptedAttachment,
     unpackEncryptedAttachment,
     normalizeBaseUrl,
+    isRetryableNetworkError,
+    createAutoSyncCircuitBreaker,
     createSyncClient,
     buildConflictCopyItem
   });

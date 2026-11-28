@@ -4,7 +4,8 @@
  * 密匣 PWA 离线缓存 Service Worker
  * 策略：仅缓存前端静态应用外壳；严禁拦截或缓存任何外部云同步 API 请求。
  */
-const CACHE_NAME = "mixia-shell-v1.3.0";
+const CACHE_NAME = "mixia-shell-v1.4.0";
+const REVALIDATE_TIMEOUT_MS = 6000;
 const APP_SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -13,6 +14,9 @@ const APP_SHELL_ASSETS = [
   "./smart-content.js",
   "./app.js",
   "./manifest.json",
+  "./icons/apple-touch-icon.png",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
   "./build/icon.png",
   "./build/icon.svg"
 ];
@@ -47,34 +51,39 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.includes("/api/")) return;
+  if (url.pathname.includes("/api/") || url.pathname.endsWith("/api")) return;
 
-  // 页面导航采用网络优先，离线回退缓存中的 index.html
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match("./index.html"))
-    );
-    return;
-  }
+  const isNavigation = request.mode === "navigate";
+  const cacheKey = isNavigation ? "./index.html" : request;
+  const cache = caches.open(CACHE_NAME);
+  const cached = cache.then((current) => current.match(cacheKey)).catch(() => undefined);
 
-  // 静态资源采用网络优先并刷新缓存，保证推送更新后三端及时生效，离线可回退
+  // 缓存命中时立即返回，网络更新及缓存写入在后台完成。
+  const controller = new AbortController();
+  let timer;
+  const network = cached.then(() => {
+    timer = setTimeout(() => controller.abort(), REVALIDATE_TIMEOUT_MS);
+    return fetch(request, { cache: "no-cache", signal: controller.signal });
+  });
+  const refresh = network
+    .then(async (response) => {
+      if (response.ok) {
+        const copy = response.clone();
+        const current = await cache;
+        await current.put(cacheKey, copy);
+      }
+    })
+    .catch(() => {})
+    .finally(() => clearTimeout(timer));
+
+  event.waitUntil(refresh);
   event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      })
-      .catch(() => caches.match(request))
+    cached.then((response) => response || network).catch(async () => {
+      if (isNavigation) {
+        const fallback = await caches.match("./index.html");
+        if (fallback) return fallback;
+      }
+      return Response.error();
+    })
   );
 });

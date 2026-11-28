@@ -1,6 +1,7 @@
 "use strict";
 
 const SyncCore = window.MixiaSyncCore;
+const autoSyncCircuitBreaker = SyncCore.createAutoSyncCircuitBreaker();
 const SmartContent = window.MixiaSmartContent;
 const DB_NAME = "mixia-vault";
 const DB_VERSION = 2;
@@ -393,6 +394,8 @@ function saveSyncConfig() {
 }
 
 function clearSyncConfig() {
+  clearAutoSyncTimer();
+  autoSyncCircuitBreaker.reset();
   state.syncConfig = { url: "", token: "", autoSync: true };
   state.syncError = "";
   state.lastSyncAt = 0;
@@ -661,10 +664,7 @@ function clearSensitiveState() {
   state.meta = null;
   state.items = [];
   state.localAttachmentIds.clear();
-  if (state.autoSyncTimer) {
-    clearTimeout(state.autoSyncTimer);
-    state.autoSyncTimer = null;
-  }
+  clearAutoSyncTimer();
   revokeObjectUrls();
   clearAttachmentMemoryCache();
   clearEditor();
@@ -898,9 +898,7 @@ async function handleUnlock(event) {
     state.lastSyncAt = Number(cursor.lastSyncAt || 0);
     await enterVault();
     toast("已解锁。");
-    if (isCloudConfigured() && state.syncConfig.autoSync) {
-      runCloudSync({ silent: true }).catch(() => {});
-    }
+    runCloudSync({ manual: false }).catch(() => {});
   } catch (error) {
     state.unlockFailures += 1;
     const delay = Math.min(5000, 450 * state.unlockFailures ** 2);
@@ -2113,8 +2111,10 @@ async function restoreDetailItem() {
 
 function updateSyncUi({ message = "", progress = null } = {}) {
   const configured = isCloudConfigured();
-  dom.syncCard.classList.toggle("connected", configured && !state.syncError);
-  dom.syncCard.classList.toggle("error", Boolean(state.syncError));
+  const paused = configured && autoSyncCircuitBreaker.isPaused();
+  dom.syncCard.classList.toggle("connected", configured && !paused && !state.syncError);
+  dom.syncCard.classList.toggle("error", !paused && Boolean(state.syncError));
+  dom.syncCard.classList.toggle("paused", paused);
   dom.syncNowBtn.hidden = !configured;
   dom.headerSyncBtn.hidden = !configured;
   dom.syncNowBtn.classList.toggle("spinning", state.syncing);
@@ -2128,6 +2128,9 @@ function updateSyncUi({ message = "", progress = null } = {}) {
   } else if (state.syncing) {
     dom.syncCardTitle.textContent = "正在同步…";
     dom.syncCardMeta.textContent = message || "正在对齐加密数据";
+  } else if (paused) {
+    dom.syncCardTitle.textContent = "自动同步已暂停";
+    dom.syncCardMeta.textContent = autoSyncCircuitBreaker.getMessage();
   } else if (state.syncError) {
     dom.syncCardTitle.textContent = "同步受阻";
     dom.syncCardMeta.textContent = state.syncError;
@@ -2169,14 +2172,22 @@ function updateSyncUi({ message = "", progress = null } = {}) {
   }
 }
 
+function clearAutoSyncTimer() {
+  clearTimeout(state.autoSyncTimer);
+  state.autoSyncTimer = null;
+}
+
+function canAutoSync() {
+  return isCloudConfigured() && state.syncConfig.autoSync &&
+    !dom.cloudSubmitBtn.disabled && autoSyncCircuitBreaker.canAutoSync();
+}
+
 function scheduleAutoSync(delayMs = 1200) {
-  if (!state.key || !isCloudConfigured() || !state.syncConfig.autoSync) return;
-  if (state.autoSyncTimer) clearTimeout(state.autoSyncTimer);
+  if (!state.key || !canAutoSync()) return;
+  clearAutoSyncTimer();
   state.autoSyncTimer = setTimeout(() => {
     state.autoSyncTimer = null;
-    if (state.key && isCloudConfigured() && !state.syncing) {
-      runCloudSync({ silent: true }).catch(() => {});
-    }
+    runCloudSync({ manual: false }).catch(() => {});
   }, delayMs);
 }
 
@@ -2243,10 +2254,11 @@ async function markAllLocalDataDirty() {
 /**
  * 核心同步流程：Meta 对齐 -> 增量拉取 -> 上传待传附件 -> 推送变更/墓碑 -> 刷新视图
  */
-async function runCloudSync({ silent = false, interactive = false, forceResetCloud = false } = {}) {
+async function runCloudSync({ manual = false } = {}) {
   if (!state.key || !state.meta || !isCloudConfigured()) return;
-  if (state.syncing) return;
+  if (state.syncing || (!manual && !canAutoSync())) return;
 
+  const syncConfig = state.syncConfig;
   state.syncing = true;
   state.syncError = "";
   updateSyncUi({ message: "正在连接云端…", progress: 8 });
@@ -2264,7 +2276,17 @@ async function runCloudSync({ silent = false, interactive = false, forceResetClo
 
     // 1. 核对并初始化/对齐云端 Meta
     updateSyncUi({ message: "校验云端密匣状态…", progress: 15 });
-    const cloudMetaResp = await client.getMeta();
+    let cloudMetaResp = await client.getMeta();
+    let forceResetCloud = false;
+    if (cloudMetaResp.exists && cloudMetaResp.vaultId !== localMeta.vaultId) {
+      forceResetCloud = manual && window.confirm(
+        "云端已存在另一个密匣！\n\n点击“确定”将用当前设备的内容覆盖云端密匣；\n点击“取消”将中止同步（如需改用云端密匣，请上锁后在登录页点击“云同步连接”）。"
+      );
+      if (!forceResetCloud) {
+        throw new VaultError("云端密匣与本机不一致，已保护停止同步。", "VAULT_MISMATCH");
+      }
+      cloudMetaResp = await client.getMeta();
+    }
 
     if (!cloudMetaResp.exists || forceResetCloud) {
       const payload = SyncCore.serializeMetaForCloud(localMeta);
@@ -2275,17 +2297,6 @@ async function runCloudSync({ silent = false, interactive = false, forceResetClo
       });
       await markAllLocalDataDirty();
       await saveSyncCursor({ vaultId: localMeta.vaultId, lastRev: 0, lastSyncAt: 0 });
-    } else if (cloudMetaResp.vaultId !== localMeta.vaultId) {
-      if (interactive) {
-        const overwrite = window.confirm(
-          "云端已存在另一个密匣！\n\n点击“确定”将用当前设备的内容覆盖云端密匣；\n点击“取消”将中止同步（如需改用云端密匣，请上锁后在登录页点击“云同步连接”）。"
-        );
-        if (overwrite) {
-          state.syncing = false;
-          return runCloudSync({ silent, interactive: false, forceResetCloud: true });
-        }
-      }
-      throw new VaultError("云端密匣与本机不一致，已保护停止同步。", "VAULT_MISMATCH");
     } else if (Number(cloudMetaResp.keyVersion) > Number(localMeta.keyVersion || 1)) {
       // 另一台设备更改了主密码：拉取新包装好的 DEK 元数据并要求重新用新密码解锁
       const updatedMeta = SyncCore.deserializeMetaFromCloud(cloudMetaResp);
@@ -2471,9 +2482,15 @@ async function runCloudSync({ silent = false, interactive = false, forceResetClo
     updateStorageEstimate();
     if (dom.settingsDialog.open) await refreshCacheCleanupUi();
 
+    if (state.syncConfig !== syncConfig) return;
+    const resumedAutoSync = manual && syncConfig.autoSync && autoSyncCircuitBreaker.isPaused();
+    autoSyncCircuitBreaker.onSyncSuccess({ manual });
     if (conflictCount > 0) {
-      toast(`同步完成，检测到 ${conflictCount} 处冲突并已保留为“[同步冲突副本]”。`);
-    } else if (!silent) {
+      const prefix = resumedAutoSync ? "同步成功，已恢复自动同步。" : "同步完成，";
+      toast(`${prefix}检测到 ${conflictCount} 处冲突并已保留为“[同步冲突副本]”。`);
+    } else if (resumedAutoSync) {
+      toast("同步成功，已恢复自动同步");
+    } else if (manual) {
       toast(
         pulledCount || pushedCount
           ? `同步完成：拉取 ${pulledCount} 条，推送 ${pushedCount} 条。`
@@ -2481,8 +2498,11 @@ async function runCloudSync({ silent = false, interactive = false, forceResetClo
       );
     }
   } catch (error) {
+    if (state.syncConfig !== syncConfig) return;
+    autoSyncCircuitBreaker.onSyncFailure(error, { manual });
+    if (autoSyncCircuitBreaker.isPaused()) clearAutoSyncTimer();
     state.syncError = friendlyError(error);
-    if (!silent) toast(`同步失败：${state.syncError}`, "error");
+    if (manual) toast(`同步失败：${state.syncError}`, "error");
   } finally {
     state.syncing = false;
     updateSyncUi();
@@ -2515,6 +2535,11 @@ function openCloudDialog(mode = "settings") {
 async function handleCloudConfigSubmit(event) {
   event.preventDefault();
   setFormError(dom.cloudConfigError);
+  if (dom.cloudSubmitBtn.disabled) return;
+  if (state.syncing) {
+    setFormError(dom.cloudConfigError, "正在同步，请等待当前同步结束后再保存配置。");
+    return;
+  }
   const rawUrl = dom.cloudUrlInput.value.trim();
   const token = dom.cloudTokenInput.value.trim();
   const autoSync = dom.cloudAutoSyncInput.checked;
@@ -2563,19 +2588,24 @@ async function handleCloudConfigSubmit(event) {
 
       state.syncConfig = { url: client.baseUrl, token, autoSync };
       saveSyncConfig();
+      const resumedAutoSync = autoSync && autoSyncCircuitBreaker.isPaused();
+      autoSyncCircuitBreaker.reset();
       dom.cloudDialog.close();
       await showLockScreen(true);
-      toast("已连接云端密匣，请输入主密码解锁并自动拉取内容。");
+      toast(resumedAutoSync
+        ? "已恢复自动同步，请输入主密码解锁并拉取内容。"
+        : "已连接云端密匣，请输入主密码解锁并拉取内容。");
       return;
     }
 
     // 已解锁状态下配置/更新同步参数
+    clearAutoSyncTimer();
     state.syncConfig = { url: client.baseUrl, token, autoSync };
     saveSyncConfig();
     dom.cloudDialog.close();
     updateSyncUi();
     hideBusy();
-    await runCloudSync({ silent: false, interactive: true });
+    await runCloudSync({ manual: true });
     return;
   } catch (error) {
     setFormError(dom.cloudConfigError, friendlyError(error));
@@ -2955,12 +2985,12 @@ function setupEventListeners() {
   $("#mobileMenu").addEventListener("click", openSidebar);
   dom.sidebarScrim.addEventListener("click", closeSidebar);
 
-  dom.syncNowBtn.addEventListener("click", () => runCloudSync({ silent: false, interactive: true }));
-  dom.headerSyncBtn.addEventListener("click", () => runCloudSync({ silent: false, interactive: true }));
+  dom.syncNowBtn.addEventListener("click", () => runCloudSync({ manual: true }));
+  dom.headerSyncBtn.addEventListener("click", () => runCloudSync({ manual: true }));
   dom.openSyncConfig.addEventListener("click", () => openCloudDialog("settings"));
   dom.settingsSyncNow.addEventListener("click", () => {
     dom.settingsDialog.close();
-    runCloudSync({ silent: false, interactive: true });
+    runCloudSync({ manual: true });
   });
   dom.clearSyncedCache.addEventListener("click", clearSyncedAttachmentCache);
   dom.cloudConfigForm.addEventListener("submit", handleCloudConfigSubmit);
@@ -3104,17 +3134,15 @@ function setupEventListeners() {
         lockVault({ silent: true });
       } else {
         resetIdleTimer();
-        if (isCloudConfigured() && state.syncConfig.autoSync && Date.now() - state.lastSyncAt > 60_000) {
-          runCloudSync({ silent: true }).catch(() => {});
+        if (Date.now() - state.lastSyncAt > 60_000) {
+          runCloudSync({ manual: false }).catch(() => {});
         }
       }
     }
   });
 
   window.addEventListener("online", () => {
-    if (state.key && isCloudConfigured() && state.syncConfig.autoSync) {
-      runCloudSync({ silent: true }).catch(() => {});
-    }
+    runCloudSync({ manual: false }).catch(() => {});
   });
 
   document.addEventListener("keydown", (event) => {
