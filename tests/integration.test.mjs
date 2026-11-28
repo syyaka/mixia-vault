@@ -220,7 +220,9 @@ test("端到端闭环 1：Windows 加密上传 2MB 附件与备忘 -> iPad 端�
     createdAt: 1700000000000,
     updatedAt: 1700000000500,
     deletedAt: null,
-    files: [{ id: attId, name: "router.bin", type: "application/octet-stream", size: rawAttachment.byteLength, lastModified: 1700000000000 }]
+    files: [{ id: attId, name: "router.bin", type: "application/octet-stream", size: rawAttachment.byteLength, lastModified: 1700000000000 }],
+    links: [{ id: "link-router", title: "管理页面", url: "http://192.168.1.1:8080/" }],
+    secrets: [{ id: "secret-router", label: "路由器", username: "admin", value: "  模拟密码#2026  " }]
   };
   const encItem = await SyncCore.encryptText(JSON.stringify(plainItem), winVault.key, `item:${itemId}`);
   const pushResp = await client.pushSync({

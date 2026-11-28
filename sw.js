@@ -4,12 +4,13 @@
  * 密匣 PWA 离线缓存 Service Worker
  * 策略：仅缓存前端静态应用外壳；严禁拦截或缓存任何外部云同步 API 请求。
  */
-const CACHE_NAME = "mixia-shell-v1.2.0";
+const CACHE_NAME = "mixia-shell-v1.3.0";
 const APP_SHELL_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./sync-core.js",
+  "./smart-content.js",
   "./app.js",
   "./manifest.json",
   "./build/icon.png",

@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, session, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -13,6 +13,7 @@ const ALLOWED_FILES = new Set([
   "index.html",
   "styles.css",
   "sync-core.js",
+  "smart-content.js",
   "app.js",
   "manifest.json",
   "sw.js",
@@ -67,21 +68,31 @@ async function registerAppProtocol() {
   protocol.handle(SCHEME, (request) => {
     try {
       const url = new URL(request.url);
-      if (url.host !== HOST) return response(404, "Not Found");
+      if (url.host !== HOST) return response(404, "找不到资源");
       const requested = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
-      if (!ALLOWED_FILES.has(requested)) return response(404, "Not Found");
+      if (!ALLOWED_FILES.has(requested)) return response(404, "找不到资源");
       const filePath = path.join(ROOT, requested);
-      if (!filePath.startsWith(ROOT + path.sep)) return response(403, "Forbidden");
+      if (!filePath.startsWith(ROOT + path.sep)) return response(403, "禁止访问");
       const contents = fs.readFileSync(filePath);
       return response(200, contents, MIME_TYPES[path.extname(filePath)] || "application/octet-stream");
     } catch {
-      return response(500, "Internal Error");
+      return response(500, "读取资源失败");
     }
   });
 }
 
 function secureWindow(window) {
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const external = new URL(url);
+      if (external.protocol === "http:" || external.protocol === "https:") {
+        shell.openExternal(external.href).catch(() => {});
+      }
+    } catch {
+      // 无效地址直接拒绝打开。
+    }
+    return { action: "deny" };
+  });
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== `mixia://${HOST}/index.html`) event.preventDefault();
   });
@@ -129,10 +140,10 @@ function createWindow() {
 
 ipcMain.handle("mixia:save-blob", async (event, payload) => {
   if (!mainWindow || event.sender !== mainWindow.webContents) {
-    throw new Error("Unauthorized save request.");
+    throw new Error("保存请求未经授权。");
   }
   if (!payload || !(payload.bytes instanceof Uint8Array)) {
-    throw new Error("Invalid file data.");
+    throw new Error("文件数据无效。");
   }
   const safeName =
     path.basename(String(payload.defaultName || "密匣导出文件")).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 180) ||

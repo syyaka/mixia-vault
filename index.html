@@ -54,6 +54,9 @@
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 6.8 9.2 3.8 3.8 0 0 0 7.5 18Z"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.7M4 4v4.7h4.7"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 2-2.5 2.5a4 4 0 0 0 5.7 5.7l2.5-2.5m-3.4-9.4 2.5-2.5a4 4 0 1 1 5.7 5.7L16 13"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5m0-5-8 8m8 0v6H5V5h6"/></symbol>
   </svg>
 
   <div class="ambient ambient-one"></div>
@@ -70,7 +73,7 @@
 
     <div class="lock-layout">
       <div class="lock-intro">
-        <div class="eyebrow"><span></span>PRIVATE · E2EE · CROSS-DEVICE</div>
+        <div class="eyebrow"><span></span>私密 · 端到端加密 · 跨端同步</div>
         <h1>把重要的东西，<br><em>安放</em>在自己手里。</h1>
         <p>文字、照片、文档与其他文件，都在本机加密后再跨端同步，云端只保存密文。</p>
         <div class="feature-strip">
@@ -163,7 +166,7 @@
     </div>
 
     <footer class="lock-footer">
-      <span>密匣 1.2</span>
+      <span>密匣 1.3</span>
       <span>明文只留在你的设备上，云端仅存密文。</span>
     </footer>
   </section>
@@ -194,6 +197,12 @@
         </button>
         <button class="nav-item" type="button" data-view="file">
           <svg><use href="#i-file"></use></svg><span>文件与应用</span><span id="fileCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="link">
+          <svg><use href="#i-link"></use></svg><span>快捷网址</span><span id="linkCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="secret">
+          <svg><use href="#i-key"></use></svg><span>凭据与密钥</span><span id="secretCount" class="nav-count">0</span>
         </button>
         <button class="nav-item" type="button" data-view="pinned">
           <svg><use href="#i-star"></use></svg><span>重要收藏</span><span id="pinnedCount" class="nav-count">0</span>
@@ -247,7 +256,7 @@
         <button id="mobileMenu" class="icon-button mobile-menu" type="button" aria-label="打开菜单"><svg><use href="#i-menu"></use></svg></button>
         <div class="search-box">
           <svg><use href="#i-search"></use></svg>
-          <input id="searchInput" type="search" placeholder="搜索标题、内容、标签或文件名…" autocomplete="off">
+          <input id="searchInput" type="search" placeholder="搜索备忘、标签、文件、网址或账号…" autocomplete="off">
           <kbd>⌘ K</kbd>
         </div>
         <div class="header-actions">
@@ -326,6 +335,23 @@
           </label>
         </div>
 
+        <div class="editor-shortcuts">
+          <details id="editorLinks" class="editor-shortcut">
+            <summary><svg><use href="#i-link"></use></svg><span>快捷网址（可选）</span><span id="editorLinkCount" class="shortcut-count">0 条</span><svg class="shortcut-chevron"><use href="#i-chevron"></use></svg></summary>
+            <div class="editor-shortcut-body">
+              <div id="editorLinkRows" class="editor-shortcut-rows"></div>
+              <button id="addEditorLink" class="small-button ghost" type="button"><svg><use href="#i-plus"></use></svg>添加网址</button>
+            </div>
+          </details>
+          <details id="editorSecrets" class="editor-shortcut">
+            <summary><svg><use href="#i-key"></use></svg><span>快捷凭据（可选）</span><span id="editorSecretCount" class="shortcut-count">0 组</span><svg class="shortcut-chevron"><use href="#i-chevron"></use></svg></summary>
+            <div class="editor-shortcut-body">
+              <div id="editorSecretRows" class="editor-shortcut-rows"></div>
+              <button id="addEditorSecret" class="small-button ghost" type="button"><svg><use href="#i-plus"></use></svg>添加凭据</button>
+            </div>
+          </details>
+        </div>
+
         <div id="editorDropzone" class="dropzone">
           <input id="editorFileInput" type="file" multiple hidden>
           <span class="dropzone-icon"><svg><use href="#i-upload"></use></svg></span>
@@ -333,8 +359,8 @@
           <button id="chooseFiles" type="button" class="small-button">选择文件</button>
         </div>
         <div id="editorFiles" class="attachment-list"></div>
-        <p id="editorError" class="form-error" role="alert"></p>
       </div>
+      <p id="editorError" class="form-error" role="alert"></p>
       <footer class="dialog-footer">
         <span class="save-note"><svg><use href="#i-shield"></use></svg>保存时在本机加密</span>
         <div>
@@ -352,13 +378,17 @@
         <div class="detail-header-actions">
           <button id="detailPin" type="button" class="icon-button" aria-label="标记重要"><svg><use href="#i-star"></use></svg></button>
           <button id="detailEdit" type="button" class="secondary-button compact"><svg><use href="#i-edit"></use></svg>编辑</button>
+          <span id="detailCopyAll" hidden></span>
           <button type="button" class="icon-button detail-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
         </div>
       </header>
       <div class="dialog-body detail-body">
         <h2 id="detailTitle"></h2>
         <div id="detailTags" class="detail-tags"></div>
+        <section id="detailLinks" class="detail-shortcuts" aria-label="快捷网址" hidden></section>
+        <section id="detailSecrets" class="detail-shortcuts" aria-label="快捷凭据" hidden></section>
         <div id="detailContent" class="detail-content"></div>
+        <section id="detailSnippets" class="detail-shortcuts detail-snippets" aria-label="一键提取" hidden></section>
         <div id="detailAttachments"></div>
       </div>
       <footer class="dialog-footer detail-footer">
@@ -368,6 +398,7 @@
           <button id="detailTrash" type="button" class="text-button danger"><svg><use href="#i-trash"></use></svg>移到回收站</button>
         </div>
       </footer>
+      <div id="detailToastRegion" class="toast-region detail-toast-region" aria-live="polite" aria-atomic="true"></div>
     </div>
   </dialog>
 
@@ -537,6 +568,7 @@
   </div>
 
   <script src="sync-core.js"></script>
+  <script src="smart-content.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

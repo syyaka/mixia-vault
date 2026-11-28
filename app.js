@@ -1,6 +1,7 @@
 "use strict";
 
 const SyncCore = window.MixiaSyncCore;
+const SmartContent = window.MixiaSmartContent;
 const DB_NAME = "mixia-vault";
 const DB_VERSION = 2;
 const META_ID = "vault";
@@ -13,6 +14,10 @@ const AUTO_IMAGE_PULL_MAX_BYTES = 5 * 1024 * 1024;
 const CARD_IMAGE_PULL_MAX_BYTES = 1.5 * 1024 * 1024;
 const SETTINGS_KEY = "mixia.settings.v1";
 const SYNC_CONFIG_KEY = "mixia.sync.v1";
+const MAX_SHORTCUTS = 50;
+const SECRET_MASK = "••••••••";
+const shortcutCapabilities = new WeakMap();
+const copyFeedbackTimers = new WeakMap();
 
 const icons = {
   note: "i-note",
@@ -131,6 +136,11 @@ const dom = {
   detailTitle: $("#detailTitle"),
   detailTags: $("#detailTags"),
   detailContent: $("#detailContent"),
+  detailLinks: $("#detailLinks"),
+  detailSecrets: $("#detailSecrets"),
+  detailSnippets: $("#detailSnippets"),
+  detailCopyAll: $("#detailCopyAll"),
+  detailToastRegion: $("#detailToastRegion"),
   detailAttachments: $("#detailAttachments"),
   detailTime: $("#detailTime"),
   detailPin: $("#detailPin"),
@@ -204,6 +214,16 @@ const viewInfo = {
     title: "回收站",
     description: "暂时移除的内容。可恢复，也可永久删除。",
     kicker: "谨慎处理"
+  },
+  link: {
+    title: "快捷网址",
+    description: "打开已保存的网址和正文中的链接。",
+    kicker: "网址收藏"
+  },
+  secret: {
+    title: "凭据与密钥",
+    description: "在备忘中查看和复制账号、密码、邮箱与密钥。",
+    kicker: "私密凭据"
   }
 };
 
@@ -217,6 +237,7 @@ class VaultError extends Error {
 
 function createIcon(name, className = "") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
   if (className) svg.setAttribute("class", className);
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
   use.setAttribute("href", `#${icons[name] || name}`);
@@ -229,6 +250,25 @@ function createElement(tag, className = "", text = "") {
   if (className) element.className = className;
   if (text) element.textContent = text;
   return element;
+}
+
+function setButtonLabel(button, label) {
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
+function createActionButton(className, icon, label, showLabel = false) {
+  const button = createElement("button", className);
+  button.type = "button";
+  setButtonLabel(button, label);
+  button.append(createIcon(icon));
+  if (showLabel) button.append(document.createTextNode(label));
+  return button;
+}
+
+function updateSecretToggle(button, revealed) {
+  button.querySelector("use").setAttribute("href", revealed ? "#i-eye-off" : "#i-eye");
+  setButtonLabel(button, revealed ? "隐藏密码或密钥" : "显示密码或密钥");
 }
 
 function formatBytes(bytes) {
@@ -621,17 +661,15 @@ function clearSensitiveState() {
   state.meta = null;
   state.items = [];
   state.localAttachmentIds.clear();
-  state.detailItemId = null;
-  state.editor = null;
-  state.editorDirty = false;
   if (state.autoSyncTimer) {
     clearTimeout(state.autoSyncTimer);
     state.autoSyncTimer = null;
   }
   revokeObjectUrls();
   clearAttachmentMemoryCache();
-  dom.editorForm?.reset();
-  dom.editorFiles.replaceChildren();
+  clearEditor();
+  clearDetail();
+  dom.itemGrid.replaceChildren();
   dom.unlockPassword.value = "";
   dom.currentPassword.value = "";
   dom.newPassword.value = "";
@@ -656,12 +694,65 @@ function hideBusy() {
   if (state.busyDepth === 0) dom.busyOverlay.hidden = true;
 }
 
-function toast(message, type = "success") {
+function toast(message, type = "success", region = dom.toastRegion) {
   const element = createElement("div", `toast${type === "error" ? " error" : ""}`);
   element.append(createIcon(type === "error" ? "alert" : "check"));
   element.append(createElement("span", "", message));
-  dom.toastRegion.append(element);
+  region.append(element);
   setTimeout(() => element.remove(), 3800);
+}
+
+function copyWithTextarea(text) {
+  const focused = document.activeElement;
+  const textarea = createElement("textarea", "clipboard-fallback");
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.tabIndex = -1;
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+  // 模态弹窗打开时，临时输入框须在弹窗内才能获取焦点。
+  dom.detailDialog.append(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    focused?.focus({ preventScroll: true });
+    if (range && selection) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  }
+}
+
+async function copyToClipboard(text, successLabel, button) {
+  const key = state.key;
+  const canCopy = () => key && state.key === key && dom.detailDialog.open && button.isConnected;
+  if (!canCopy()) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    if (!canCopy()) return;
+    if (!copyWithTextarea(text)) {
+      toast("复制失败，请检查剪贴板权限。", "error", dom.detailToastRegion);
+      return;
+    }
+  }
+  if (!canCopy()) return;
+  toast(successLabel, "success", dom.detailToastRegion);
+  const icon = button.querySelector("use");
+  clearTimeout(copyFeedbackTimers.get(button));
+  icon.setAttribute("href", "#i-check");
+  button.classList.add("copied");
+  copyFeedbackTimers.set(button, setTimeout(() => {
+    icon.setAttribute("href", "#i-copy");
+    button.classList.remove("copied");
+    copyFeedbackTimers.delete(button);
+  }, 1200));
 }
 
 function setFormError(element, message = "") {
@@ -921,8 +1012,20 @@ function activeItems() {
   return state.items.filter((item) => !item.deletedAt);
 }
 
+function itemShortcuts(item) {
+  let capabilities = shortcutCapabilities.get(item);
+  if (!capabilities) {
+    capabilities = {
+      link: SmartContent.itemHasLinks(item),
+      secret: SmartContent.itemHasSecrets(item)
+    };
+    shortcutCapabilities.set(item, capabilities);
+  }
+  return capabilities;
+}
+
 function getCounts() {
-  const counts = { all: 0, note: 0, image: 0, file: 0, pinned: 0, trash: 0 };
+  const counts = { all: 0, note: 0, image: 0, file: 0, pinned: 0, trash: 0, link: 0, secret: 0 };
   for (const item of state.items) {
     if (item.deletedAt) {
       counts.trash += 1;
@@ -931,6 +1034,9 @@ function getCounts() {
     counts.all += 1;
     counts[itemCategory(item)] += 1;
     if (item.pinned) counts.pinned += 1;
+    const { link, secret } = itemShortcuts(item);
+    if (link) counts.link += 1;
+    if (secret) counts.secret += 1;
   }
   return counts;
 }
@@ -941,6 +1047,8 @@ function updateNavCounts() {
   $("#noteCount").textContent = counts.note;
   $("#imageCount").textContent = counts.image;
   $("#fileCount").textContent = counts.file;
+  $("#linkCount").textContent = counts.link;
+  $("#secretCount").textContent = counts.secret;
   $("#pinnedCount").textContent = counts.pinned;
   $("#trashCount").textContent = counts.trash;
 }
@@ -991,6 +1099,7 @@ function matchesView(item) {
   if (state.currentView === "trash") return Boolean(item.deletedAt);
   if (item.deletedAt) return false;
   if (state.currentView === "pinned") return Boolean(item.pinned);
+  if (state.currentView === "link" || state.currentView === "secret") return itemShortcuts(item)[state.currentView];
   if (["note", "image", "file"].includes(state.currentView)) return itemCategory(item) === state.currentView;
   return true;
 }
@@ -1001,7 +1110,9 @@ function matchesSearch(item) {
     item.title,
     item.content,
     ...(item.tags || []),
-    ...(item.files || []).map((file) => file.name)
+    ...(item.files || []).map((file) => file.name),
+    ...(item.links || []).flatMap(({ title, url }) => [title, url]),
+    ...(item.secrets || []).flatMap(({ label, username }) => [label, username])
   ]
     .join("\n")
     .toLocaleLowerCase("zh-CN");
@@ -1065,9 +1176,20 @@ function renderEmptyState() {
 
 function excerptFor(item) {
   const text = String(item.content || "").replace(/\s+/g, " ").trim();
-  if (text) return text;
   const files = item.files || [];
-  if (files.length) return `包含 ${files.length} 个附件：${files.map((file) => file.name).slice(0, 3).join("、")}`;
+  const attachmentText = files.length ? `包含 ${files.length} 个附件：${files.map((file) => file.name).slice(0, 3).join("、")}` : "";
+  let excerpt = text || attachmentText;
+  if (excerpt) {
+    for (const { value } of item.secrets || []) {
+      const previewValue = String(value || "").replace(/\s+/g, " ").trim();
+      if (previewValue) excerpt = excerpt.replaceAll(previewValue, SECRET_MASK);
+    }
+    return excerpt;
+  }
+  const shortcuts = [];
+  if (item.links?.length) shortcuts.push(`${item.links.length} 条快捷网址`);
+  if (item.secrets?.length) shortcuts.push(`${item.secrets.length} 组快捷凭据`);
+  if (shortcuts.length) return shortcuts.join(" · ");
   return "这条备忘没有正文。";
 }
 
@@ -1188,6 +1310,134 @@ function getItem(id) {
 
 /* ================= 编辑器与本地保存 ================= */
 
+const editorShortcutGroups = {
+  links: {
+    panel: $("#editorLinks"),
+    rows: $("#editorLinkRows"),
+    count: $("#editorLinkCount"),
+    add: $("#addEditorLink"),
+    unit: "条",
+    removeLabel: "删除网址",
+    fields: [
+      { name: "title", label: "网址名称（选填）" },
+      { name: "url", label: "网址（必填）", inputMode: "url" }
+    ]
+  },
+  secrets: {
+    panel: $("#editorSecrets"),
+    rows: $("#editorSecretRows"),
+    count: $("#editorSecretCount"),
+    add: $("#addEditorSecret"),
+    unit: "组",
+    removeLabel: "删除凭据",
+    fields: [
+      { name: "label", label: "备注名（选填）" },
+      { name: "username", label: "账号或邮箱（选填）" },
+      { name: "value", label: "密码或密钥", type: "password" }
+    ]
+  }
+};
+
+function updateEditorShortcutCount(group) {
+  const count = group.rows.childElementCount;
+  group.count.textContent = `${count} ${group.unit}`;
+  group.add.disabled = count >= MAX_SHORTCUTS;
+  group.add.title = group.add.disabled ? `每条备忘最多添加 ${MAX_SHORTCUTS} ${group.unit}` : "";
+}
+
+function appendEditorShortcut(group, entry = {}) {
+  const row = createElement("div", "editor-shortcut-row");
+  row.dataset.id = entry.id || crypto.randomUUID();
+  for (const { name, label, inputMode, type = "text" } of group.fields) {
+    const input = createElement("input", "shortcut-input");
+    input.type = type;
+    input.name = name;
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+    input.autocomplete = type === "password" ? "new-password" : "off";
+    input.spellcheck = false;
+    input.setAttribute("autocapitalize", "off");
+    if (inputMode) input.inputMode = inputMode;
+    input.value = entry[name] || "";
+    if (type === "password") {
+      const field = createElement("div", "shortcut-password-field");
+      const toggle = createActionButton("icon-button shortcut-eye", "i-eye", "显示密码或密钥");
+      toggle.addEventListener("click", () => {
+        const revealed = input.type === "password";
+        input.type = revealed ? "text" : "password";
+        updateSecretToggle(toggle, revealed);
+      });
+      field.append(input, toggle);
+      row.append(field);
+    } else {
+      row.append(input);
+    }
+  }
+  const remove = createActionButton("icon-button shortcut-remove", "trash", group.removeLabel);
+  remove.addEventListener("click", () => {
+    const next = row.nextElementSibling?.querySelector("input") || group.add;
+    row.remove();
+    updateEditorShortcutCount(group);
+    state.editorDirty = true;
+    next.focus();
+  });
+  row.append(remove);
+  group.rows.append(row);
+  return row;
+}
+
+function renderEditorShortcuts(item) {
+  for (const [key, group] of Object.entries(editorShortcutGroups)) {
+    const entries = item?.[key] || [];
+    group.rows.replaceChildren();
+    group.panel.open = entries.length > 0;
+    for (const entry of entries) appendEditorShortcut(group, entry);
+    updateEditorShortcutCount(group);
+  }
+}
+
+function clearEditor() {
+  state.editor = null;
+  state.editorDirty = false;
+  dom.editorForm.reset();
+  dom.editorFiles.replaceChildren();
+  renderEditorShortcuts();
+}
+
+function rejectEditorShortcut(group, message, input = group.panel.querySelector("summary")) {
+  group.panel.open = true;
+  setFormError(dom.editorError, message);
+  input.focus();
+  return null;
+}
+
+function readEditorShortcuts() {
+  const { links: linkGroup, secrets: secretGroup } = editorShortcutGroups;
+  const links = [];
+  const secrets = [];
+  for (const row of linkGroup.rows.children) {
+    const title = $('input[name="title"]', row).value.trim();
+    const urlInput = $('input[name="url"]', row);
+    const rawUrl = urlInput.value.trim();
+    if (!title && !rawUrl) continue;
+    const url = SmartContent.normalizeSafeUrl(rawUrl);
+    if (!url) return rejectEditorShortcut(linkGroup, "请输入有效的域名或 HTTP、HTTPS 网址。", urlInput);
+    links.push({ id: row.dataset.id, title, url });
+  }
+  for (const row of secretGroup.rows.children) {
+    const label = $('input[name="label"]', row).value.trim();
+    const usernameInput = $('input[name="username"]', row);
+    const username = usernameInput.value.trim();
+    const value = $('input[name="value"]', row).value;
+    if (!label && !username && !value) continue;
+    if (!username && !value) return rejectEditorShortcut(secretGroup, "每组凭据至少填写账号、密码或密钥中的一项。", usernameInput);
+    secrets.push({ id: row.dataset.id, label, username, value });
+  }
+  if (links.length > MAX_SHORTCUTS) return rejectEditorShortcut(linkGroup, `每条备忘最多保存 ${MAX_SHORTCUTS} 条网址。`);
+  if (secrets.length > MAX_SHORTCUTS) return rejectEditorShortcut(secretGroup, `每条备忘最多保存 ${MAX_SHORTCUTS} 组凭据。`);
+  return { links, secrets };
+}
+
 function newPendingFile(file) {
   return {
     id: crypto.randomUUID(),
@@ -1235,6 +1485,7 @@ function openEditor(itemId = null, presetFiles = []) {
   setFormError(dom.editorError);
   $("#editorKicker").textContent = item ? "编辑备忘录" : "新建备忘录";
   $("#editorHeading").textContent = item ? "继续完善" : "记录此刻";
+  renderEditorShortcuts(item);
   renderEditorFiles();
   dom.editorDialog.showModal();
   setTimeout(() => dom.editorTitle.focus({ preventScroll: true }), 60);
@@ -1289,13 +1540,17 @@ function addFilesToEditor(fileList) {
 
 async function saveEditor(event) {
   event.preventDefault();
-  if (!state.editor || !state.key) return;
+  if (!state.editor || !state.key || dom.saveEditor.disabled) return;
+  setFormError(dom.editorError);
   const title = dom.editorTitle.value.trim().slice(0, 120);
   const content = dom.editorContent.value.slice(0, 200000);
   const tags = normalizedTags(dom.editorTags.value);
   const files = state.editor.files;
-  if (!title && !content.trim() && files.length === 0) {
-    setFormError(dom.editorError, "请写点内容，或添加至少一个文件。");
+  const shortcuts = readEditorShortcuts();
+  if (!shortcuts) return;
+  const { links, secrets } = shortcuts;
+  if (!title && !content.trim() && !files.length && !links.length && !secrets.length) {
+    setFormError(dom.editorError, "请填写标题或正文，或添加文件、网址或凭据。");
     dom.editorTitle.focus();
     return;
   }
@@ -1317,7 +1572,9 @@ async function saveEditor(event) {
     createdAt: state.editor.createdAt,
     updatedAt: now,
     deletedAt: state.editor.deletedAt || null,
-    files: files.map(({ id, name, type, size, lastModified }) => ({ id, name, type, size, lastModified }))
+    files: files.map(({ id, name, type, size, lastModified }) => ({ id, name, type, size, lastModified })),
+    ...(links.length ? { links } : {}),
+    ...(secrets.length ? { secrets } : {})
   };
 
   dom.saveEditor.disabled = true;
@@ -1435,6 +1692,142 @@ async function loadAttachmentBlob(
 
 /* ================= 详情页与回收站恢复 ================= */
 
+function createCopyButton(value, label, successLabel, className, showLabel = false) {
+  const button = createActionButton(`copy-button ${className}`, "i-copy", label, showLabel);
+  button.addEventListener("click", () => copyToClipboard(value, successLabel, button));
+  return button;
+}
+
+function createExternalLink(href, className, text = "") {
+  const link = createElement("a", className, text);
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function renderDetailLinks(links) {
+  dom.detailLinks.replaceChildren();
+  dom.detailLinks.hidden = !links.length;
+  if (!links.length) return;
+  const list = createElement("div", "detail-shortcut-list");
+  for (const { title, url } of links) {
+    const row = createElement("div", "detail-shortcut-card bookmark-row");
+    const href = SmartContent.normalizeSafeUrl(url);
+    if (!href) {
+      row.append(createElement("b", "", title || "未命名网址"), createElement("span", "shortcut-value-label", "网址无效"));
+    } else {
+      const link = createExternalLink(href, "bookmark-link");
+      const name = createElement("span", "bookmark-text");
+      name.append(createElement("b", "", title || href));
+      if (title) name.append(createElement("small", "", href));
+      link.append(createIcon("i-link"), name, createIcon("i-external"));
+      row.append(link, createCopyButton(href, "复制链接", "已复制链接", "small-button ghost", true));
+    }
+    list.append(row);
+  }
+  dom.detailLinks.append(createElement("h3", "", "快捷网址"), list);
+}
+
+function renderDetailSecrets(secrets) {
+  dom.detailSecrets.replaceChildren();
+  dom.detailSecrets.hidden = !secrets.length;
+  if (!secrets.length) return;
+  const list = createElement("div", "detail-shortcut-list");
+  for (const { label, username, value } of secrets) {
+    if (!username && !value) continue;
+    const card = createElement("div", "detail-shortcut-card credential-card");
+    if (label) card.append(createElement("h4", "", label));
+    if (username) {
+      const row = createElement("div", "credential-row");
+      row.append(
+        createElement("span", "shortcut-value-label", "账号"),
+        createElement("span", "credential-value", username),
+        createCopyButton(username, "复制账号", "已复制账号", "small-button ghost", true)
+      );
+      card.append(row);
+    }
+    if (value) {
+      const row = createElement("div", "credential-row");
+      const preview = createElement("code", "credential-value", SECRET_MASK);
+      const toggle = createActionButton("icon-button shortcut-eye", "i-eye", "显示密码或密钥");
+      const actions = createElement("div", "credential-actions");
+      let revealed = false;
+      toggle.addEventListener("click", () => {
+        revealed = !revealed;
+        preview.textContent = revealed ? value : SECRET_MASK;
+        updateSecretToggle(toggle, revealed);
+      });
+      actions.append(toggle, createCopyButton(value, "复制密码或密钥", "已复制密码或密钥", "small-button ghost", true));
+      row.append(createElement("span", "shortcut-value-label", "密码或密钥"), preview, actions);
+      card.append(row);
+    }
+    list.append(card);
+  }
+  dom.detailSecrets.hidden = !list.childElementCount;
+  if (!dom.detailSecrets.hidden) dom.detailSecrets.append(createElement("h3", "", "快捷凭据"), list);
+}
+
+function renderDetailBody(content) {
+  dom.detailContent.replaceChildren();
+  dom.detailCopyAll.replaceChildren();
+  dom.detailCopyAll.hidden = !content.trim();
+  if (!dom.detailCopyAll.hidden) {
+    dom.detailCopyAll.append(createCopyButton(content, "复制全文", "已复制全文", "small-button ghost", true));
+    const lines = document.createDocumentFragment();
+    for (const line of content.split(/\r\n?|\n/)) {
+      const row = createElement("div", "detail-content-line");
+      const text = createElement("span", "detail-line-text");
+      for (const token of SmartContent.tokenizeLineWithUrls(line)) {
+        text.append(token.type === "url" ? createExternalLink(token.href, "body-link", token.text) : document.createTextNode(token.text));
+      }
+      row.append(text);
+      if (line.trim()) row.append(createCopyButton(line, "复制本行", "已复制本行", "icon-button line-copy"));
+      lines.append(row);
+    }
+    dom.detailContent.append(lines);
+  }
+
+  const snippets = SmartContent.extractSmartSnippets(content);
+  dom.detailSnippets.replaceChildren();
+  dom.detailSnippets.hidden = !snippets.length;
+  if (!snippets.length) return;
+  const list = createElement("div", "snippet-list");
+  for (const { kind, label, display, value, masked } of snippets) {
+    const capsule = createElement("div", "snippet-capsule");
+    const successLabel = masked ? "已复制密码或密钥" : `已复制${label}`;
+    const copy = createCopyButton(value, `复制${label}`, successLabel, "snippet-copy");
+    if (kind === "url") {
+      const link = createExternalLink(value, "snippet-link", display);
+      link.append(createIcon("i-external"));
+      capsule.append(link);
+    } else {
+      const preview = createElement("span", `snippet-preview${masked ? " masked" : ""}`, display);
+      copy.prepend(createElement("span", "snippet-label", label), preview);
+      copy.setAttribute("aria-label", `复制${label}：${display}`);
+    }
+    capsule.append(copy);
+    list.append(capsule);
+  }
+  dom.detailSnippets.append(createElement("h3", "", "一键提取"), list);
+}
+
+function clearDetail() {
+  state.detailItemId = null;
+  for (const element of [dom.detailBadges, dom.detailTitle, dom.detailTags, dom.detailContent, dom.detailAttachments, dom.detailTime, dom.detailToastRegion]) {
+    element.replaceChildren();
+  }
+  for (const element of [dom.detailLinks, dom.detailSecrets, dom.detailCopyAll, dom.detailSnippets]) {
+    element.replaceChildren();
+    element.hidden = true;
+  }
+}
+
+function closeDetail() {
+  clearDetail();
+  dom.detailDialog.close();
+}
+
 async function openDetail(itemId) {
   if (!state.key) return;
   const item = getItem(itemId);
@@ -1471,7 +1864,9 @@ function renderDetail(item) {
     dom.detailBadges.append(deletedBadge);
   }
   dom.detailTitle.textContent = displayTitle(item);
-  dom.detailContent.textContent = item.content || "";
+  renderDetailLinks(item.links || []);
+  renderDetailSecrets(item.secrets || []);
+  renderDetailBody(String(item.content || ""));
   dom.detailTags.replaceChildren();
   for (const tag of item.tags || []) {
     dom.detailTags.append(createElement("span", "detail-tag", `# ${tag}`));
@@ -1531,6 +1926,7 @@ async function renderDetailAttachments(item) {
         card.title = `${file.name} · 点击打开原图`;
         card.addEventListener("click", () => openImageViewer(url, file.name));
       } catch {
+        if (state.detailItemId !== item.id || !card.isConnected) return;
         card.replaceWith(createFileCard(file, item, !isCloudConfigured()));
       }
     }
@@ -1642,7 +2038,7 @@ async function togglePinned() {
   try {
     await persistItem(updated);
     renderAll();
-    renderDetail(updated);
+    if (state.detailItemId === item.id && dom.detailDialog.open) renderDetail(updated);
     toast(updated.pinned ? "已标记为重要。" : "已取消标记。");
   } catch (error) {
     toast(friendlyError(error), "error");
@@ -1675,8 +2071,7 @@ async function trashOrDeleteDetail() {
         });
       }
       await transactionDone(transaction);
-      dom.detailDialog.close();
-      state.detailItemId = null;
+      if (state.detailItemId === item.id) closeDetail();
       await loadItems();
       renderAll();
       updateStorageEstimate();
@@ -1692,8 +2087,7 @@ async function trashOrDeleteDetail() {
   const updated = { ...item, deletedAt: Date.now(), updatedAt: Date.now() };
   try {
     await persistItem(updated);
-    dom.detailDialog.close();
-    state.detailItemId = null;
+    if (state.detailItemId === item.id) closeDetail();
     renderAll();
     toast("已移到回收站。");
   } catch (error) {
@@ -1707,7 +2101,7 @@ async function restoreDetailItem() {
   const updated = { ...item, deletedAt: null, updatedAt: Date.now() };
   try {
     await persistItem(updated);
-    renderDetail(updated);
+    if (state.detailItemId === item.id && dom.detailDialog.open) renderDetail(updated);
     renderAll();
     toast("已恢复到全部内容。");
   } catch (error) {
@@ -2605,6 +2999,16 @@ function setupEventListeners() {
   dom.editorContent.addEventListener("input", () => { state.editorDirty = true; });
   dom.editorTags.addEventListener("input", () => { state.editorDirty = true; });
   dom.editorPinned.addEventListener("change", () => { state.editorDirty = true; });
+  for (const group of Object.values(editorShortcutGroups)) {
+    group.rows.addEventListener("input", () => { state.editorDirty = true; });
+    group.add.addEventListener("click", () => {
+      if (!state.editor || group.rows.childElementCount >= MAX_SHORTCUTS) return;
+      const row = appendEditorShortcut(group);
+      updateEditorShortcutCount(group);
+      state.editorDirty = true;
+      row.querySelector("input").focus();
+    });
+  }
   $("#chooseFiles").addEventListener("click", () => dom.editorFileInput.click());
   dom.editorFileInput.addEventListener("change", () => {
     addFilesToEditor(dom.editorFileInput.files);
@@ -2632,32 +3036,39 @@ function setupEventListeners() {
     if (state.editorDirty && !window.confirm("放弃尚未保存的编辑？")) event.preventDefault();
   });
   dom.editorDialog.addEventListener("close", () => {
-    if (!dom.editorDialog.open && state.editorDirty) state.editorDirty = false;
-    state.editor = null;
-    dom.editorForm.reset();
-    dom.editorFiles.replaceChildren();
+    if (!dom.editorDialog.open) clearEditor();
   });
 
+  $$("#editorDialog .dialog-close, #editorDialog .dialog-cancel").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.editorDirty || window.confirm("放弃尚未保存的编辑？")) dom.editorDialog.close();
+    });
+  });
   $$(".dialog-close").forEach((button) => {
+    if (dom.editorDialog.contains(button)) return;
     button.addEventListener("click", () => button.closest("dialog")?.close());
   });
-  $("#detailDialog .detail-close").addEventListener("click", () => dom.detailDialog.close());
+  $("#detailDialog .detail-close").addEventListener("click", closeDetail);
   $("#settingsDialog .dialog-close").addEventListener("click", () => dom.settingsDialog.close());
   $("#passwordDialog .dialog-close").addEventListener("click", () => dom.passwordDialog.close());
   dom.detailDialog.addEventListener("close", () => {
-    state.detailItemId = null;
+    if (!dom.detailDialog.open) clearDetail();
+  });
+  dom.detailDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeDetail();
   });
   dom.detailEdit.addEventListener("click", () => {
     const id = state.detailItemId;
     if (!id) return;
-    dom.detailDialog.close();
+    closeDetail();
     openEditor(id);
   });
   dom.detailPin.addEventListener("click", togglePinned);
   dom.detailRestore.addEventListener("click", restoreDetailItem);
   dom.detailTrash.addEventListener("click", trashOrDeleteDetail);
   dom.detailDialog.addEventListener("click", (event) => {
-    if (event.target === dom.detailDialog) dom.detailDialog.close();
+    if (event.target === dom.detailDialog) closeDetail();
   });
   $(".image-dialog-close").addEventListener("click", () => dom.imageDialog.close());
   dom.imageDialog.addEventListener("click", (event) => {
