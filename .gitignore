@@ -1,0 +1,21 @@
+# 依赖与构建产物
+node_modules/
+release/
+dist/
+*.exe
+*.msi
+*.apk
+*.aab
+*.ipa
+*.dmg
+
+# 密匣数据备份与敏感配置（防止误提交）
+*.mixia
+.env
+.env.*
+
+# 日志与系统临时文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

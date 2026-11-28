@@ -1,0 +1,53 @@
+{
+  "name": "mixia-local-vault",
+  "productName": "密匣",
+  "version": "1.1.0",
+  "description": "本地加密的私密备忘录与文件仓库",
+  "main": "main.js",
+  "author": "Local",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable",
+    "dist:nsis": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.local.mixia.vault",
+    "productName": "密匣",
+    "asar": true,
+    "compression": "maximum",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "main.js",
+      "preload.js",
+      "package.json",
+      "build/icon.png",
+      "build/icon.ico"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "密匣-${version}-便携版.${ext}"
+    },
+    "portable": {
+      "artifactName": "密匣-${version}-便携版.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.15.3"
+  }
+}

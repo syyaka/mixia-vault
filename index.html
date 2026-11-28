@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f5f0e7">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'">
+  <title>密匣 · 本地私密备忘录</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true">
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="m4.5 7.5 7.5-4 7.5 4v9l-7.5 4-7.5-4z"/><path d="m4.5 7.5 7.5 4 7.5-4M12 11.5v9"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".8"/><circle cx="4.5" cy="12" r=".8"/><circle cx="4.5" cy="18" r=".8"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><path d="m4 8 8-4 8 4-8 4z"/><path d="m4 12 8 4 8-4M4 16l8 4 8-4"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5z"/><path d="M15 3v5h5M8.5 12h7M8.5 16h5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.5"/><path d="m5 18 5-5 3.5 3.5 2-2L20 19"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m9 4 6 6M7 14l3-3 6 6-3 3zM8 16l-4 4"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2M12 14v3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18M10.6 6.2A10 10 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3 3.6M6.2 6.7C3.8 8.3 2.5 12 2.5 12s3.5 6 9.5 6a10 10 0 0 0 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l11-11-4-4L4 16zM13.5 6.5l4 4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 21V9m-5 5 5-5 5 5M4 4h16"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 14.5a8 8 0 0 0 0-5l2-1.4-2-3.4-2.3 1a8 8 0 0 0-4.3-2.5L12 1h-4l-.4 2.2A8 8 0 0 0 3.3 5.7l-2.3-1-2 3.4L1 9.5a8 8 0 0 0 0 5l-2 1.4 2 3.4 2.3-1a8 8 0 0 0 4.3 2.5L8 23h4l.4-2.2a8 8 0 0 0 4.3-2.5l2.3 1 2-3.4z" transform="translate(2 -1) scale(.87)"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 8h16v13H4zM3 4h18v4H3zM9 12h6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.7 3.2 8 7.5 9.5 4.3-1.5 7.5-4.8 7.5-9.5V6z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 7l2 2M14 5l2 2"/></symbol>
+    <symbol id="i-hard-drive" viewBox="0 0 24 24"><path d="M4 5h16l1 12H3z"/><path d="M4 13h16M8 16h.1M12 16h.1"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="m3 11 8-8h7l3 3v7l-8 8z"/><circle cx="16" cy="8" r="1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2z"/><path d="M12 9v5M12 17.5v.1"/></symbol>
+  </svg>
+
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <section id="lockView" class="lock-screen">
+    <div class="lock-topbar">
+      <div class="mini-brand">
+        <span class="brand-mark"><svg><use href="#i-box"></use></svg></span>
+        <span>密匣</span>
+      </div>
+      <span class="local-only"><span class="status-dot"></span>仅在本机运行</span>
+    </div>
+
+    <div class="lock-layout">
+      <div class="lock-intro">
+        <div class="eyebrow"><span></span>PRIVATE · LOCAL · ENCRYPTED</div>
+        <h1>把重要的东西，<br><em>安放</em>在自己手里。</h1>
+        <p>文字、照片、文档、安装包与其他文件，都锁在一个只属于你的本地空间。</p>
+        <div class="feature-strip">
+          <div>
+            <span class="feature-icon"><svg><use href="#i-lock"></use></svg></span>
+            <b>AES-256-GCM</b>
+            <small>内容逐项加密</small>
+          </div>
+          <div>
+            <span class="feature-icon"><svg><use href="#i-hard-drive"></use></svg></span>
+            <b>仅存于本机</b>
+            <small>不上传，不联网</small>
+          </div>
+          <div>
+            <span class="feature-icon"><svg><use href="#i-key"></use></svg></span>
+            <b>密码派生密钥</b>
+            <small>密码不落盘</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="lock-card-wrap">
+        <form id="setupPanel" class="lock-card" hidden>
+          <div class="card-symbol"><svg><use href="#i-shield"></use></svg></div>
+          <div class="card-heading">
+            <span class="card-kicker">首次使用</span>
+            <h2>建立你的密匣</h2>
+            <p>设置一个只有你知道的密码。它无法找回，请务必记牢。</p>
+          </div>
+          <label class="field-label" for="setupPassword">主密码</label>
+          <div class="password-field">
+            <input id="setupPassword" type="password" autocomplete="new-password" placeholder="至少 6 个字符" minlength="6" required>
+            <button type="button" class="icon-button reveal-password" data-target="setupPassword" aria-label="显示密码"><svg><use href="#i-eye"></use></svg></button>
+          </div>
+          <div class="strength-line">
+            <div class="strength-track"><span id="strengthBar"></span></div>
+            <span id="strengthText">等待输入</span>
+          </div>
+          <label class="field-label" for="setupConfirm">再次输入</label>
+          <div class="password-field">
+            <input id="setupConfirm" type="password" autocomplete="new-password" placeholder="确认主密码" minlength="6" required>
+            <button type="button" class="icon-button reveal-password" data-target="setupConfirm" aria-label="显示密码"><svg><use href="#i-eye"></use></svg></button>
+          </div>
+          <label class="check-row">
+            <input id="setupAcknowledge" type="checkbox" required>
+            <span class="custom-check"><svg><use href="#i-check"></use></svg></span>
+            <span>我已了解：密码遗失后，任何人都无法恢复内容。</span>
+          </label>
+          <p id="setupError" class="form-error" role="alert"></p>
+          <button type="submit" class="primary-button full">
+            <span>建立并进入密匣</span>
+            <svg><use href="#i-chevron"></use></svg>
+          </button>
+          <div class="privacy-note"><svg><use href="#i-shield"></use></svg><span>加密过程完全在这台设备上完成</span></div>
+        </form>
+
+        <form id="unlockPanel" class="lock-card" hidden>
+          <div class="card-symbol"><svg><use href="#i-lock"></use></svg></div>
+          <div class="card-heading">
+            <span class="card-kicker">欢迎回来</span>
+            <h2>解锁密匣</h2>
+            <p>输入主密码，打开你的本地私密空间。</p>
+          </div>
+          <label class="field-label" for="unlockPassword">主密码</label>
+          <div class="password-field">
+            <input id="unlockPassword" type="password" autocomplete="current-password" placeholder="输入主密码" required autofocus>
+            <button type="button" class="icon-button reveal-password" data-target="unlockPassword" aria-label="显示密码"><svg><use href="#i-eye"></use></svg></button>
+          </div>
+          <p id="unlockError" class="form-error" role="alert"></p>
+          <button id="unlockButton" type="submit" class="primary-button full">
+            <span>打开密匣</span>
+            <svg><use href="#i-unlock"></use></svg>
+          </button>
+          <button id="restoreFromLockButton" type="button" class="text-button center">从加密备份恢复</button>
+          <div class="privacy-note"><svg><use href="#i-shield"></use></svg><span>密码只用于本次解锁，不会被保存</span></div>
+        </form>
+
+        <div class="lock-card-foot">
+          <span><svg><use href="#i-database"></use></svg>本地加密存储</span>
+          <span>关闭页面即自动上锁</span>
+        </div>
+      </div>
+    </div>
+
+    <footer class="lock-footer">
+      <span>密匣 1.1</span>
+      <span>你的内容，始终在你的设备上。</span>
+    </footer>
+  </section>
+
+  <section id="vaultView" class="vault-app" hidden>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark"><svg><use href="#i-box"></use></svg></span>
+        <div><strong>密匣</strong><small>本地私密仓库</small></div>
+        <span class="locked-pill"><svg><use href="#i-lock"></use></svg>已加密</span>
+      </div>
+
+      <button id="newItemSidebar" class="new-item-button" type="button">
+        <svg><use href="#i-plus"></use></svg>
+        <span>新建备忘录</span>
+        <kbd>N</kbd>
+      </button>
+
+      <nav class="primary-nav" aria-label="备忘录分类">
+        <button class="nav-item active" type="button" data-view="all">
+          <svg><use href="#i-stack"></use></svg><span>全部内容</span><span id="allCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="note">
+          <svg><use href="#i-note"></use></svg><span>文字备忘</span><span id="noteCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="image">
+          <svg><use href="#i-image"></use></svg><span>图片</span><span id="imageCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="file">
+          <svg><use href="#i-file"></use></svg><span>文件与应用</span><span id="fileCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" type="button" data-view="pinned">
+          <svg><use href="#i-star"></use></svg><span>重要收藏</span><span id="pinnedCount" class="nav-count">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section tags-section" id="tagsSection" hidden>
+        <div class="section-label">标签</div>
+        <div id="sidebarTags" class="sidebar-tags"></div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="storage-card">
+        <div class="storage-heading"><svg><use href="#i-database"></use></svg><span>本地存储</span><b id="storagePercent">0%</b></div>
+        <div class="storage-track"><span id="storageBar"></span></div>
+        <p id="storageLabel">正在估算…</p>
+      </div>
+
+      <nav class="secondary-nav" aria-label="其他">
+        <button class="nav-item" type="button" data-view="trash">
+          <svg><use href="#i-trash"></use></svg><span>回收站</span><span id="trashCount" class="nav-count">0</span>
+        </button>
+        <button id="openSettings" class="nav-item" type="button">
+          <svg><use href="#i-settings"></use></svg><span>设置与备份</span>
+        </button>
+      </nav>
+
+      <button id="lockNow" class="lock-now" type="button">
+        <span><svg><use href="#i-lock"></use></svg>立即上锁</span>
+        <small>Esc</small>
+      </button>
+    </aside>
+
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+
+    <main class="workspace">
+      <header class="workspace-header">
+        <button id="mobileMenu" class="icon-button mobile-menu" type="button" aria-label="打开菜单"><svg><use href="#i-menu"></use></svg></button>
+        <div class="search-box">
+          <svg><use href="#i-search"></use></svg>
+          <input id="searchInput" type="search" placeholder="搜索标题、内容、标签或文件名…" autocomplete="off">
+          <kbd>⌘ K</kbd>
+        </div>
+        <div class="header-actions">
+          <label class="sort-control" title="排序方式">
+            <select id="sortSelect" aria-label="排序方式">
+              <option value="updated">最近更新</option>
+              <option value="created">最近创建</option>
+              <option value="title">按标题</option>
+              <option value="size">按大小</option>
+            </select>
+            <svg><use href="#i-chevron"></use></svg>
+          </label>
+          <div class="view-switch" role="group" aria-label="显示方式">
+            <button type="button" class="active" data-layout="grid" aria-label="网格视图"><svg><use href="#i-grid"></use></svg></button>
+            <button type="button" data-layout="list" aria-label="列表视图"><svg><use href="#i-list"></use></svg></button>
+          </div>
+          <button id="newItemHeader" class="header-new" type="button"><svg><use href="#i-plus"></use></svg><span>新建</span></button>
+        </div>
+      </header>
+
+      <section class="content-head">
+        <div>
+          <div class="content-eyebrow"><span></span><span id="viewKicker">你的本地空间</span></div>
+          <h2 id="viewTitle">全部内容</h2>
+          <p id="viewDescription">所有文字、图片和文件都安全地待在这里。</p>
+        </div>
+        <div class="content-meta">
+          <span class="encrypted-chip"><svg><use href="#i-shield"></use></svg>内容已加密</span>
+          <span id="resultCount">0 项</span>
+        </div>
+      </section>
+
+      <section id="itemArea" class="item-area">
+        <div id="itemGrid" class="item-grid"></div>
+        <div id="emptyState" class="empty-state" hidden>
+          <div class="empty-illustration">
+            <div class="empty-box"><svg><use href="#i-box"></use></svg></div>
+            <span class="spark spark-one"></span><span class="spark spark-two"></span><span class="spark spark-three"></span>
+          </div>
+          <h3 id="emptyTitle">密匣还是空的</h3>
+          <p id="emptyText">写下第一条备忘，或把照片和文件拖进来。</p>
+          <button id="emptyCreate" class="secondary-button" type="button"><svg><use href="#i-plus"></use></svg>新建第一条</button>
+        </div>
+      </section>
+
+      <footer class="workspace-footer">
+        <span><span class="status-dot"></span>本地加密运行中</span>
+        <span id="lastSavedHint">所有更改自动保存在本机</span>
+      </footer>
+    </main>
+  </section>
+
+  <dialog id="editorDialog" class="sheet-dialog editor-dialog">
+    <form id="editorForm" method="dialog" novalidate>
+      <header class="dialog-header">
+        <div>
+          <span id="editorKicker" class="dialog-kicker">新建备忘录</span>
+          <h2 id="editorHeading">记录此刻</h2>
+        </div>
+        <button type="button" class="icon-button dialog-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
+      </header>
+      <div class="dialog-body editor-body">
+        <input id="editorTitle" class="title-input" type="text" maxlength="120" placeholder="给它一个标题…" autocomplete="off">
+        <textarea id="editorContent" class="content-input" maxlength="200000" placeholder="在这里写下文字、清单、灵感或任何想保存的内容…"></textarea>
+
+        <div class="editor-meta-row">
+          <label class="tag-input-wrap">
+            <svg><use href="#i-tag"></use></svg>
+            <input id="editorTags" type="text" placeholder="添加标签，用逗号分隔" maxlength="160" autocomplete="off">
+          </label>
+          <label class="pin-switch">
+            <input id="editorPinned" type="checkbox">
+            <span class="switch-ui"></span>
+            <span>标记重要</span>
+          </label>
+        </div>
+
+        <div id="editorDropzone" class="dropzone">
+          <input id="editorFileInput" type="file" multiple hidden>
+          <span class="dropzone-icon"><svg><use href="#i-upload"></use></svg></span>
+          <div><b>添加图片、文档、安装包或其他文件</b><small>点击选择，或把文件拖到这里 · 单文件不超过 250 MB</small></div>
+          <button id="chooseFiles" type="button" class="small-button">选择文件</button>
+        </div>
+        <div id="editorFiles" class="attachment-list"></div>
+        <p id="editorError" class="form-error" role="alert"></p>
+      </div>
+      <footer class="dialog-footer">
+        <span class="save-note"><svg><use href="#i-shield"></use></svg>保存时在本机加密</span>
+        <div>
+          <button type="button" class="text-button dialog-cancel">取消</button>
+          <button id="saveEditor" type="submit" class="primary-button compact"><span>加密保存</span><svg><use href="#i-lock"></use></svg></button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="detailDialog" class="sheet-dialog detail-dialog">
+    <div class="detail-layout">
+      <header class="dialog-header detail-header">
+        <div id="detailBadges" class="detail-badges"></div>
+        <div class="detail-header-actions">
+          <button id="detailPin" type="button" class="icon-button" aria-label="标记重要"><svg><use href="#i-star"></use></svg></button>
+          <button id="detailEdit" type="button" class="secondary-button compact"><svg><use href="#i-edit"></use></svg>编辑</button>
+          <button type="button" class="icon-button detail-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
+        </div>
+      </header>
+      <div class="dialog-body detail-body">
+        <h2 id="detailTitle"></h2>
+        <div id="detailTags" class="detail-tags"></div>
+        <div id="detailContent" class="detail-content"></div>
+        <div id="detailAttachments"></div>
+      </div>
+      <footer class="dialog-footer detail-footer">
+        <span id="detailTime" class="detail-time"></span>
+        <button id="detailTrash" type="button" class="text-button danger"><svg><use href="#i-trash"></use></svg>移到回收站</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="settingsDialog" class="sheet-dialog settings-dialog">
+    <header class="dialog-header">
+      <div><span class="dialog-kicker">密匣控制台</span><h2>设置与备份</h2></div>
+      <button type="button" class="icon-button dialog-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <div class="dialog-body settings-body">
+      <section class="settings-section">
+        <div class="settings-icon"><svg><use href="#i-clock"></use></svg></div>
+        <div class="settings-copy">
+          <h3>自动上锁</h3>
+          <p>离开一段时间后清除内存中的密钥，并返回密码界面。</p>
+        </div>
+        <label class="settings-select">
+          <select id="autoLockSelect">
+            <option value="1">1 分钟</option>
+            <option value="5">5 分钟</option>
+            <option value="10">10 分钟</option>
+            <option value="30">30 分钟</option>
+            <option value="0">从不</option>
+          </select>
+          <svg><use href="#i-chevron"></use></svg>
+        </label>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-icon"><svg><use href="#i-archive"></use></svg></div>
+        <div class="settings-copy">
+          <h3>加密备份</h3>
+          <p>导出包含全部内容的 <code>.mixia</code> 文件。恢复时仍需当前密码。</p>
+        </div>
+        <div class="settings-actions">
+          <button id="exportBackup" type="button" class="small-button"><svg><use href="#i-download"></use></svg>导出</button>
+          <button id="importBackup" type="button" class="small-button ghost"><svg><use href="#i-upload"></use></svg>恢复</button>
+        </div>
+        <input id="backupFileInput" type="file" accept=".mixia,.json,application/json" hidden>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-icon"><svg><use href="#i-key"></use></svg></div>
+        <div class="settings-copy">
+          <h3>更改主密码</h3>
+          <p>使用新密码重新加密全部内容，旧密码随即失效。</p>
+        </div>
+        <button id="changePassword" type="button" class="small-button ghost">更改</button>
+      </section>
+
+      <section class="security-panel">
+        <div class="security-mark"><svg><use href="#i-shield"></use></svg></div>
+        <div>
+          <h3>你的安全边界</h3>
+          <p>密匣使用 AES-256-GCM 加密，并以 PBKDF2-SHA-256（310,000 次）从密码派生密钥。它能防止他人直接翻看文件，但不能抵抗已控制这台电脑或能看到屏幕的恶意程序。</p>
+        </div>
+      </section>
+
+      <section class="settings-section danger-section">
+        <div class="settings-icon"><svg><use href="#i-trash"></use></svg></div>
+        <div class="settings-copy">
+          <h3>永久清空密匣</h3>
+          <p>删除本机上的全部记录、附件和加密设置，无法撤销。</p>
+        </div>
+        <button id="resetVault" type="button" class="small-button danger">清空</button>
+      </section>
+    </div>
+    <footer class="dialog-footer">
+      <span class="save-note"><svg><use href="#i-lock"></use></svg>本地加密 · 无云端副本</span>
+      <button type="button" class="text-button dialog-close">完成</button>
+    </footer>
+  </dialog>
+
+  <dialog id="passwordDialog" class="mini-dialog">
+    <form id="passwordChangeForm">
+      <header class="mini-dialog-heading">
+        <span class="card-symbol small"><svg><use href="#i-key"></use></svg></span>
+        <div><span class="dialog-kicker">安全设置</span><h2>更改主密码</h2></div>
+        <button type="button" class="icon-button dialog-close" aria-label="关闭"><svg><use href="#i-close"></use></svg></button>
+      </header>
+      <div class="mini-dialog-body">
+        <label class="field-label" for="currentPassword">当前密码</label>
+        <div class="password-field"><input id="currentPassword" type="password" autocomplete="current-password" required></div>
+        <label class="field-label" for="newPassword">新密码</label>
+        <div class="password-field"><input id="newPassword" type="password" autocomplete="new-password" minlength="6" required></div>
+        <label class="field-label" for="confirmNewPassword">再次输入新密码</label>
+        <div class="password-field"><input id="confirmNewPassword" type="password" autocomplete="new-password" minlength="6" required></div>
+        <p id="passwordChangeError" class="form-error" role="alert"></p>
+      </div>
+      <footer class="mini-dialog-footer">
+        <button type="button" class="text-button dialog-close">取消</button>
+        <button type="submit" class="primary-button compact"><span>重新加密</span><svg><use href="#i-lock"></use></svg></button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="imageDialog" class="image-dialog">
+    <div class="image-dialog-head">
+      <span id="imageDialogName"></span>
+      <button type="button" class="icon-button image-dialog-close" aria-label="关闭图片"><svg><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="image-dialog-stage"><img id="imageDialogImage" alt=""></div>
+  </dialog>
+
+  <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div id="busyOverlay" class="busy-overlay" hidden>
+    <div class="busy-card">
+      <span class="spinner"></span>
+      <b id="busyTitle">正在加密…</b>
+      <small id="busyText">所有处理都在本机完成</small>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
