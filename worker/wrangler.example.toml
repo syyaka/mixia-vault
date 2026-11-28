@@ -3,19 +3,19 @@ main = "src/index.js"
 compatibility_date = "2025-04-01"
 
 [vars]
-# 星号允许任意来源，也可以填写以逗号分隔的精确来源白名单。
+# 星号允许任意来源，上线 GitHub Pages 后建议改为你的精确来源（例如 "https://你的用户名.github.io"）。
 ALLOWED_ORIGIN = "*"
-# 单个加密附件的大小上限，单位为字节。
+# 单个加密附件的大小上限，单位为字节（默认 95 MB）。
 MAX_ATTACHMENT_BYTES = "99614720"
 # 正式部署时用 npx wrangler secret put SYNC_TOKEN 设置令牌。本地开发可在 .dev.vars 中设置。
 
 [[d1_databases]]
 binding = "DB"
-# 若创建数据库时使用了其他名称，请同时替换下面的名称和 UUID 占位值。
+# 请将本文件复制为 wrangler.toml，再替换为你的真实数据库名称与 UUID。
 database_name = "mixia-sync"
 database_id = "00000000-0000-0000-0000-000000000000"
 
 [[r2_buckets]]
 binding = "BUCKET"
-# 将此值替换为已创建的 R2 存储桶名称。建议为每个密匣部署使用独立存储桶。
+# 替换为已创建的 R2 存储桶名称。建议为每个密匣部署使用独立存储桶。
 bucket_name = "replace-with-your-r2-bucket"
