@@ -5,6 +5,17 @@
   "description": "个人跨端同步的端到端加密备忘录与日常文件仓库",
   "start_url": "./index.html",
   "scope": "./",
+  "share_target": {
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{ "name": "files", "accept": ["*/*", "image/*", "video/*", "audio/*", "text/*", "application/*"] }]
+    }
+  },
   "display": "standalone",
   "orientation": "any",
   "background_color": "#f3eee5",

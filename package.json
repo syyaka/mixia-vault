@@ -1,14 +1,14 @@
 {
   "name": "mixia-local-vault",
   "productName": "密匣",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "跨端端到端加密私密备忘录与文件仓库",
   "main": "main.js",
   "author": "Local",
   "license": "UNLICENSED",
   "scripts": {
     "start": "electron .",
-    "test": "node --test worker/test/worker.test.mjs tests/integration.test.mjs tests/smart-content.test.mjs tests/v1.4-resilience.test.mjs",
+    "test": "node --test worker/test/worker.test.mjs tests/integration.test.mjs tests/smart-content.test.mjs tests/v1.4-resilience.test.mjs tests/v1.5-mobile-share.test.mjs",
     "dist": "electron-builder --win portable",
     "dist:nsis": "electron-builder --win nsis"
   },
@@ -27,6 +27,7 @@
       "sync-core.js",
       "smart-content.js",
       "app.js",
+      "share-inbox.js",
       "manifest.json",
       "sw.js",
       "main.js",

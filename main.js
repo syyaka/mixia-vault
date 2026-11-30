@@ -14,6 +14,7 @@ const ALLOWED_FILES = new Set([
   "styles.css",
   "sync-core.js",
   "smart-content.js",
+  "share-inbox.js",
   "app.js",
   "manifest.json",
   "sw.js",

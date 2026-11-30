@@ -695,7 +695,20 @@
     };
   }
 
+  function collectEvictableAttachmentIds(attachments, items) {
+    const pending = new Set();
+    for (const item of items) {
+      if (item.dirty !== true) continue;
+      // 缺少引用索引的旧记录无法判断归属，先保留所有副本。
+      if (!Array.isArray(item.attachmentIds)) return [];
+      for (const id of item.attachmentIds) pending.add(id);
+    }
+    return attachments.filter((att) => att.id && att.syncStatus === "synced" && !pending.has(att.id))
+      .map((att) => att.id);
+  }
+
   const api = Object.freeze({
+    collectEvictableAttachmentIds,
     PBKDF2_ITERATIONS,
     VERIFIER_TEXT,
     META_ID,

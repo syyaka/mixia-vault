@@ -84,6 +84,36 @@ svg {
   overflow: hidden;
 }
 
+.visually-hidden {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0.001;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+#chooseFiles, .cloud-only-option {
+  cursor: pointer;
+}
+
+#chooseFiles:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#pendingShareBanner {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  color: var(--accent-ink);
+  background: var(--accent-pale);
+}
+
 [hidden] {
   display: none !important;
 }

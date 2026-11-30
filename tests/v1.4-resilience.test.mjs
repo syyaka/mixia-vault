@@ -386,6 +386,7 @@ function setupServiceWorker(fetch, initialEntries = [], fallback) {
     put: async (request, response) => storage.set(keyFor(request), response)
   };
   runInNewContext(readSource("sw.js"), {
+    importScripts() {},
     AbortController,
     Response,
     URL,
@@ -435,7 +436,7 @@ test("导航和静态外壳立即返回命中缓存，后台更新分别写回�
     [["./index.html", cached], [asset, cached]]
   );
   await sw.dispatch("install").update;
-  assert.deepEqual([...sw.cacheNames], ["mixia-shell-v1.4.0"]);
+  assert.deepEqual([...sw.cacheNames], ["mixia-shell-v1.5.0"]);
   for (const name of ["apple-touch-icon.png", "icon-192.png", "icon-512.png"]) {
     assert.ok(sw.installed.includes(`./icons/${name}`));
   }
